@@ -213,3 +213,22 @@ input, select {
 @media print { .return-btn { display: none !important; } }
 .delete-bill-btn { white-space: nowrap; min-width: 48px; }
 @media print { .delete-bill-btn { display: none !important; } }
+
+/* Return details shown below each bill in Bills history */
+.bill-entry { display: flex; flex-direction: column; }
+.bill-returns {
+  background: #fff8e6; border: 1px solid #f0dfae; border-top: none;
+  border-radius: 0 0 12px 12px; margin: -6px 6px 0; padding: 10px 14px 6px;
+  font-size: 14px;
+}
+.bill-returns-head { font-weight: 700; color: #7a5b00; margin-bottom: 6px; }
+.bill-return { border-top: 1px dashed #e6d49a; padding: 6px 0; }
+.bill-return:first-of-type { border-top: none; }
+.bill-return-head {
+  display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  color: #5b6b7a;
+}
+.bill-return-head strong { color: #b3261e; white-space: nowrap; }
+.bill-return-items { margin: 4px 0 2px; padding-left: 18px; color: #3c4c5c; }
+.bill-return-items li { margin: 2px 0; }
+@media print { .bill-returns { display: none !important; } }

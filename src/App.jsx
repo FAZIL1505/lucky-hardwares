@@ -1043,9 +1043,15 @@ function Stock({ items, toast, onAdd, onUpdate, onDelete, onAdjust, onImport }) 
 function Bills({ bills, returns = [], viewBill, onReturn, onDeleteBill }) {
   const [search, setSearch] = useState('');
   const [returnBill, setReturnBill] = useState(null);
-  const returnedByBill = useMemo(() => {
+  const returnsByBill = useMemo(() => {
     const map = {};
-    for (const r of returns) map[r.billId] = round2((map[r.billId] || 0) + r.refund);
+    for (const r of returns) {
+      if (!map[r.billId]) map[r.billId] = [];
+      map[r.billId].push(r);
+    }
+    for (const list of Object.values(map)) {
+      list.sort((a, b) => new Date(a.date) - new Date(b.date));
+    }
     return map;
   }, [returns]);
   const filtered = bills.filter((b) => {
@@ -1067,7 +1073,8 @@ function Bills({ bills, returns = [], viewBill, onReturn, onDeleteBill }) {
       </label>
       <div className="list">
         {filtered.map((b) => (
-          <div key={b.id} className="row">
+          <div key={b.id} className="bill-entry">
+          <div className="row">
             <button className="row-main" onClick={() => viewBill(b)}>
               <strong>Bill #{b.billNo}</strong>
               <small>
@@ -1081,7 +1088,6 @@ function Bills({ bills, returns = [], viewBill, onReturn, onDeleteBill }) {
                 })}{' '}
                 · {b.lines.length} item{b.lines.length === 1 ? '' : 's'}
                 {b.phone ? ` · 📱 ${b.phone}` : ''}
-                {returnedByBill[b.id] > 0 ? ` · ↩ Returned ${formatINR(returnedByBill[b.id])}` : ''}
               </small>
             </button>
             <strong>{formatINR(b.total)}</strong>
@@ -1116,6 +1122,41 @@ function Bills({ bills, returns = [], viewBill, onReturn, onDeleteBill }) {
               🗑
             </button>
             <WhatsAppBillButton bill={b} compact />
+          </div>
+          {(returnsByBill[b.id] || []).length > 0 && (
+            <div className="bill-returns">
+              <div className="bill-returns-head">
+                ↩ Return details ({returnsByBill[b.id].length}) · Total refund{' '}
+                {formatINR(round2(returnsByBill[b.id].reduce((sum, r) => sum + r.refund, 0)))}
+              </div>
+              {returnsByBill[b.id].map((r) => (
+                <div key={r.id} className="bill-return">
+                  <div className="bill-return-head">
+                    <span>
+                      ↩{' '}
+                      {new Date(r.date).toLocaleString('en-IN', {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                        hour: 'numeric',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                    <strong>Refund {formatINR(r.refund)}</strong>
+                  </div>
+                  <ul className="bill-return-items">
+                    {r.lines.map((l, i) => (
+                      <li key={`${r.id}-${i}`}>
+                        {l.name} × {l.qty}
+                        {l.price > 0 ? ` · ${formatINR(l.price)} each` : ''} ·{' '}
+                        {l.condition === 'damaged' ? 'Damaged (stock add pannala)' : 'Good (stock add aayiduchu)'}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
           </div>
         ))}
         {filtered.length === 0 && <p className="empty">No bills found.</p>}
