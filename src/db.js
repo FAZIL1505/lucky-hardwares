@@ -39,6 +39,7 @@ export function mapBill(row) {
   return {
     id: row.id,
     billNo: num(row.bill_no),
+    billDate: row.bill_date || null,
     date: row.created_at,
     customer: row.customer_name || '',
     phone: row.customer_phone || '',
@@ -270,10 +271,30 @@ export async function createReturn(billId, lines) {
       /create_return|bill_returns|bill_return_items|schema cache|does not exist/i.test(msg)
     ) {
       throw new Error(
-        'Return setup innum mudiyala baaji: Supabase SQL Editor-la add-returns.sql file run pannunga, apram return save aagum.'
+        'Return setup innum mudiyala baaji: Supabase SQL Editor-la update-2026-12-25.sql file run pannunga, apram return save aagum.'
       );
     }
     fail(error, 'Could not save return — stock was not changed');
   }
   return mapReturn(data);
+}
+
+// Delete one bill: database restores stock quantities and removes the bill
+// atomically; blocked when returns exist for the bill (see delete_bill in
+// supabase/update-2026-12-25.sql).
+export async function deleteBill(billId) {
+  const { data, error } = await supabase.rpc('delete_bill', { p_bill_id: billId });
+  if (error) {
+    const msg = error.message || '';
+    if (
+      error.code === 'PGRST202' ||
+      /delete_bill|schema cache|does not exist/i.test(msg)
+    ) {
+      throw new Error(
+        'Delete setup innum mudiyala baaji: Supabase SQL Editor-la update-2026-12-25.sql file run pannunga, apram delete work aagum.'
+      );
+    }
+    fail(error, 'Could not delete bill — stock was not changed');
+  }
+  return { id: data?.id, billNo: num(data?.bill_no), total: num(data?.total) };
 }

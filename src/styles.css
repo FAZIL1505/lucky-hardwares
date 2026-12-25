@@ -211,3 +211,5 @@ input, select {
 .return-qty input { width: 92px; text-align: center; }
 .return-cond select { width: auto; max-width: 220px; }
 @media print { .return-btn { display: none !important; } }
+.delete-bill-btn { white-space: nowrap; min-width: 48px; }
+@media print { .delete-bill-btn { display: none !important; } }

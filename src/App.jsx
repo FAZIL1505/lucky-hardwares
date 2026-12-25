@@ -30,6 +30,7 @@ import {
   validateReturn,
   totalRefunds,
   refundsOnDay,
+  nextBillNoForToday,
 } from './logic.js';
 import {
   isConfigured,
@@ -47,6 +48,7 @@ import {
   createBill,
   deleteAllBills,
   createReturn,
+  deleteBill,
 } from './db.js';
 
 const LOGO = `${import.meta.env.BASE_URL}logo.jpg`;
@@ -252,7 +254,8 @@ export default function App() {
   // Today's sales net of refunds given today.
   const todaySales = round2(todayBills.reduce((s, b) => s + b.total, 0) - todayRefunds);
   const low = lowStockItems(items);
-  const nextBillNo = bills.reduce((m, b) => Math.max(m, b.billNo), 0) + 1;
+  // Bill numbers restart from 1 every day (Asia/Kolkata).
+  const nextBillNo = nextBillNoForToday(bills);
 
   // Run a cloud change, then reload so every screen shows latest data.
   const mutate = async (action, successMessage) => {
@@ -369,6 +372,10 @@ export default function App() {
               const ret = await mutate(() => createReturn(bill.id, lines));
               setToast(`Return save aayiduchu · Refund ${formatINR(ret.refund)}`);
               return ret;
+            }}
+            onDeleteBill={async (bill) => {
+              await mutate(() => deleteBill(bill.id));
+              setToast(`Bill #${bill.billNo} delete aayiduchu · stock thirumba add aayiduchu`);
             }}
           />
         )}
@@ -565,7 +572,7 @@ function Billing({ items, onSave, nextBillNo }) {
   return (
     <section>
       <h2>🧾 New Bill</h2>
-      <p className="hint">Next bill number will be about #{nextBillNo} (confirmed when saved).</p>
+      <p className="hint">Innaiku next bill number #{nextBillNo} (bill number daily 1-la irundhu start aagum; confirmed when saved).</p>
       <div className="form-grid">
         <label>
           Customer name (optional)
@@ -1033,7 +1040,7 @@ function Stock({ items, toast, onAdd, onUpdate, onDelete, onAdjust, onImport }) 
   );
 }
 
-function Bills({ bills, returns = [], viewBill, onReturn }) {
+function Bills({ bills, returns = [], viewBill, onReturn, onDeleteBill }) {
   const [search, setSearch] = useState('');
   const [returnBill, setReturnBill] = useState(null);
   const returnedByBill = useMemo(() => {
@@ -1084,6 +1091,29 @@ function Bills({ bills, returns = [], viewBill, onReturn }) {
               aria-label={`Return items from bill #${b.billNo}`}
             >
               ↩ Return
+            </button>
+            <button
+              className="ghost small danger delete-bill-btn"
+              aria-label={`Delete bill #${b.billNo}`}
+              onClick={async () => {
+                if (returns.some((r) => r.billId === b.id)) {
+                  window.alert(
+                    `Bill #${b.billNo}-la return iruku baaji, delete panna mudiyaadhu (return history pogum).`
+                  );
+                  return;
+                }
+                const ok = window.confirm(
+                  `Bill #${b.billNo} (${formatINR(b.total)}) delete pannalama?\nItem quantity ellam stock-la thirumba add aayidum.`
+                );
+                if (!ok) return;
+                try {
+                  await onDeleteBill(b);
+                } catch (err) {
+                  window.alert(err.message);
+                }
+              }}
+            >
+              🗑
             </button>
             <WhatsAppBillButton bill={b} compact />
           </div>

@@ -579,3 +579,28 @@ export function refundsOnDay(returns = [], date = new Date()) {
       .reduce((s, r) => s + (Number(r.refund) || 0), 0)
   );
 }
+
+// ---------- Daily bill numbering (Asia/Kolkata) ----------
+
+// Calendar date (YYYY-MM-DD) in Asia/Kolkata for a date/ISO string.
+export function istDateString(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  // en-CA gives YYYY-MM-DD.
+  return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+// Which shop day a bill belongs to (server bill_date when available).
+export function billDayKey(bill) {
+  return bill?.billDate || istDateString(bill?.date);
+}
+
+// Bill numbers restart from 1 every day: today's next number is one more
+// than the highest bill number issued today (IST), or 1 if none yet.
+// The database counter (create_bill) is the source of truth on save.
+export function nextBillNoForToday(bills = [], now = new Date()) {
+  const today = istDateString(now);
+  const maxToday = (bills || [])
+    .filter((b) => billDayKey(b) === today)
+    .reduce((m, b) => Math.max(m, Number(b.billNo) || 0), 0);
+  return maxToday + 1;
+}

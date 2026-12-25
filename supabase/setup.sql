@@ -601,3 +601,274 @@ revoke all on function public.create_return(uuid, jsonb) from public, anon;
 grant execute on function public.create_return(uuid, jsonb) to authenticated;
 
 notify pgrst, 'reload schema';
+
+-- ============================================================ daily bill numbering
+-- Bill numbers restart from 1 every day (Asia/Kolkata). Old bills keep
+-- their existing numbers; each bill gets a bill_date (IST calendar date).
+
+alter table public.bills add column if not exists bill_date date;
+update public.bills
+   set bill_date = (created_at at time zone 'Asia/Kolkata')::date
+ where bill_date is null;
+alter table public.bills
+  alter column bill_date set default ((now() at time zone 'Asia/Kolkata')::date);
+alter table public.bills alter column bill_date set not null;
+
+-- Replace unique(owner_id, bill_no) with unique(owner_id, bill_date, bill_no)
+-- so bill #1 can exist again tomorrow.
+do $$
+declare
+  r record;
+begin
+  for r in
+    select conname
+      from pg_constraint
+     where conrelid = 'public.bills'::regclass
+       and contype = 'u'
+       and pg_get_constraintdef(oid) ilike '%(owner_id, bill_no)%'
+  loop
+    execute format('alter table public.bills drop constraint %I', r.conname);
+  end loop;
+end;
+$$;
+create unique index if not exists bills_owner_date_no_uidx
+  on public.bills (owner_id, bill_date, bill_no);
+
+-- Per-day counter: one row per owner per IST date.
+alter table public.bill_counters add column if not exists bill_date date;
+-- Legacy single counter row (no date) is no longer used; daily counters
+-- initialise from that day's existing bills in create_bill().
+delete from public.bill_counters where bill_date is null;
+alter table public.bill_counters alter column bill_date set not null;
+do $$
+begin
+  if exists (
+    select 1 from pg_constraint
+     where conrelid = 'public.bill_counters'::regclass
+       and conname = 'bill_counters_pkey'
+       and pg_get_constraintdef(oid) ilike '%(owner_id)%'
+       and pg_get_constraintdef(oid) not ilike '%bill_date%'
+  ) then
+    alter table public.bill_counters drop constraint bill_counters_pkey;
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+     where conrelid = 'public.bill_counters'::regclass and contype = 'p'
+  ) then
+    alter table public.bill_counters add primary key (owner_id, bill_date);
+  end if;
+end;
+$$;
+
+-- create_bill with daily numbering (same behaviour otherwise: lock stock,
+-- verify quantities, totals from database prices, reduce stock atomically).
+create or replace function public.create_bill(
+  p_customer_name text,
+  p_customer_phone text,
+  p_discount numeric,
+  p_gst_pct numeric,
+  p_lines jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_today date := (now() at time zone 'Asia/Kolkata')::date;
+  v_line record;
+  v_item public.items;
+  v_bill public.bills;
+  v_bill_no bigint;
+  v_max_existing bigint;
+  v_subtotal numeric(14, 2) := 0;
+  v_discount numeric(14, 2) := greatest(0, coalesce(p_discount, 0));
+  v_gst_pct numeric(6, 2) := coalesce(p_gst_pct, 0);
+  v_taxable numeric(14, 2);
+  v_gst_amount numeric(14, 2);
+  v_total numeric(14, 2);
+  v_profit numeric(14, 2) := 0;
+  v_lines jsonb := '[]'::jsonb;
+begin
+  if v_owner is null then
+    raise exception 'Not logged in';
+  end if;
+  if p_lines is null or jsonb_typeof(p_lines) <> 'array' or jsonb_array_length(p_lines) = 0 then
+    raise exception 'Add at least one item to the bill';
+  end if;
+  if v_gst_pct < 0 or v_gst_pct > 100 then
+    raise exception 'GST %% must be between 0 and 100';
+  end if;
+
+  for v_line in
+    select (elem ->> 'item_id')::uuid as item_id,
+           sum((elem ->> 'qty')::numeric) as qty
+      from jsonb_array_elements(p_lines) as elem
+     group by (elem ->> 'item_id')::uuid
+     order by (elem ->> 'item_id')::uuid
+  loop
+    if v_line.qty is null or v_line.qty <= 0 then
+      raise exception 'Quantity must be more than 0';
+    end if;
+
+    select * into v_item
+      from public.items
+     where id = v_line.item_id and owner_id = v_owner
+       for update;
+    if not found then
+      raise exception 'An item in this bill was not found in your stock';
+    end if;
+    if v_line.qty > v_item.qty then
+      raise exception '%: only % % in stock, but bill has %',
+        v_item.name, v_item.qty, v_item.unit, v_line.qty;
+    end if;
+
+    v_subtotal := v_subtotal + round(v_line.qty * v_item.sell_price, 2);
+    v_profit := v_profit + round((v_item.sell_price - v_item.buy_price) * v_line.qty, 2);
+    v_lines := v_lines || jsonb_build_object(
+      'item_id', v_item.id,
+      'name', v_item.name,
+      'unit', v_item.unit,
+      'qty', v_line.qty,
+      'rate', v_item.sell_price,
+      'buy_price', v_item.buy_price,
+      'amount', round(v_line.qty * v_item.sell_price, 2)
+    );
+  end loop;
+
+  v_discount := least(v_discount, v_subtotal);
+  v_taxable := v_subtotal - v_discount;
+  v_gst_amount := round(v_taxable * v_gst_pct / 100, 2);
+  v_total := v_taxable + v_gst_amount;
+  v_profit := v_profit - v_discount;
+
+  -- Today's counter, initialised past any bills already issued today
+  -- (e.g. bills created before this migration on the same day).
+  insert into public.bill_counters (owner_id, bill_date, next_no)
+  select v_owner, v_today, coalesce(max(bill_no), 0) + 1
+    from public.bills
+   where owner_id = v_owner and bill_date = v_today
+  on conflict (owner_id, bill_date) do nothing;
+
+  select next_no into v_bill_no
+    from public.bill_counters
+   where owner_id = v_owner and bill_date = v_today
+     for update;
+
+  select coalesce(max(bill_no), 0) into v_max_existing
+    from public.bills
+   where owner_id = v_owner and bill_date = v_today;
+  v_bill_no := greatest(v_bill_no, v_max_existing + 1);
+
+  update public.bill_counters
+     set next_no = v_bill_no + 1
+   where owner_id = v_owner and bill_date = v_today;
+
+  insert into public.bills (
+    owner_id, bill_no, bill_date, customer_name, customer_phone,
+    subtotal, discount, gst_pct, gst_amount, total, profit
+  ) values (
+    v_owner, v_bill_no, v_today,
+    btrim(coalesce(p_customer_name, '')),
+    btrim(coalesce(p_customer_phone, '')),
+    v_subtotal, v_discount, v_gst_pct, v_gst_amount, v_total, v_profit
+  ) returning * into v_bill;
+
+  insert into public.bill_items (
+    owner_id, bill_id, item_id, item_name, unit, qty, rate, buy_price, amount
+  )
+  select v_owner, v_bill.id,
+         (elem ->> 'item_id')::uuid,
+         elem ->> 'name',
+         elem ->> 'unit',
+         (elem ->> 'qty')::numeric,
+         (elem ->> 'rate')::numeric,
+         (elem ->> 'buy_price')::numeric,
+         (elem ->> 'amount')::numeric
+    from jsonb_array_elements(v_lines) as elem;
+
+  update public.items i
+     set qty = round(i.qty - (elem ->> 'qty')::numeric, 3)
+    from jsonb_array_elements(v_lines) as elem
+   where i.id = (elem ->> 'item_id')::uuid
+     and i.owner_id = v_owner;
+
+  return jsonb_build_object(
+    'id', v_bill.id,
+    'bill_no', v_bill.bill_no,
+    'bill_date', v_bill.bill_date,
+    'customer_name', v_bill.customer_name,
+    'customer_phone', v_bill.customer_phone,
+    'subtotal', v_bill.subtotal,
+    'discount', v_bill.discount,
+    'gst_pct', v_bill.gst_pct,
+    'gst_amount', v_bill.gst_amount,
+    'total', v_bill.total,
+    'profit', v_bill.profit,
+    'created_at', v_bill.created_at,
+    'lines', v_lines
+  );
+end;
+$$;
+
+revoke all on function public.create_bill(text, text, numeric, numeric, jsonb) from public, anon;
+grant execute on function public.create_bill(text, text, numeric, numeric, jsonb) to authenticated;
+
+-- ============================================================ delete bill
+-- Delete one bill atomically: quantities go back to stock (items that
+-- still exist), then the bill and its lines are removed. Blocked when
+-- customer returns exist for the bill (delete would hide refund history).
+create or replace function public.delete_bill(p_bill_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_bill public.bills;
+begin
+  if v_owner is null then
+    raise exception 'Not logged in';
+  end if;
+
+  select * into v_bill
+    from public.bills
+   where id = p_bill_id and owner_id = v_owner
+     for update;
+  if not found then
+    raise exception 'Bill not found';
+  end if;
+
+  if exists (
+    select 1 from public.bill_returns
+     where bill_id = v_bill.id and owner_id = v_owner
+  ) then
+    raise exception 'Indha bill-la return iruku, delete panna mudiyaadhu (return history pogum)';
+  end if;
+
+  update public.items i
+     set qty = round(i.qty + bi.qty, 3)
+    from public.bill_items bi
+   where bi.bill_id = v_bill.id
+     and bi.owner_id = v_owner
+     and bi.item_id is not null
+     and i.id = bi.item_id
+     and i.owner_id = v_owner;
+
+  delete from public.bills where id = v_bill.id and owner_id = v_owner;
+
+  return jsonb_build_object(
+    'id', v_bill.id,
+    'bill_no', v_bill.bill_no,
+    'bill_date', v_bill.bill_date,
+    'total', v_bill.total
+  );
+end;
+$$;
+
+revoke all on function public.delete_bill(uuid) from public, anon;
+grant execute on function public.delete_bill(uuid) to authenticated;
+
+notify pgrst, 'reload schema';

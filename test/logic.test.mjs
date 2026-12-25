@@ -22,6 +22,8 @@ import {
   totalRefunds,
   refundsOnDay,
   salesByDay,
+  istDateString,
+  nextBillNoForToday,
 } from '../src/logic.js';
 
 let passed = 0;
@@ -285,6 +287,27 @@ check('salesByDay subtracts refunds on the day they were given', () => {
   assert.equal(days[0].refunds, 773.58);
   // Without returns the old behaviour is unchanged.
   assert.equal(salesByDay(dayBills, 1, new Date('2026-12-25T18:00:00'))[0].total, 5000);
+});
+
+check('daily bill numbering restarts from 1 (Asia/Kolkata)', () => {
+  // 2026-12-25 20:00 UTC = 2026-12-26 01:30 IST.
+  assert.equal(istDateString(new Date('2026-12-25T20:00:00Z')), '2026-12-26');
+  assert.equal(istDateString(new Date('2026-12-25T10:00:00Z')), '2026-12-25');
+  const now = new Date('2026-12-25T10:00:00Z'); // 15:30 IST, 25 Dec
+  const bills = [
+    { billNo: 40, billDate: '2026-12-24', date: '2026-12-24T10:00:00Z' },
+    { billNo: 1, billDate: '2026-12-25', date: '2026-12-25T04:00:00Z' },
+    { billNo: 3, billDate: '2026-12-25', date: '2026-12-25T05:00:00Z' },
+  ];
+  assert.equal(nextBillNoForToday(bills, now), 4);
+  // Next IST day: starts again at 1 even though yesterday reached 40+.
+  assert.equal(nextBillNoForToday(bills, new Date('2026-12-25T20:00:00Z')), 1);
+  assert.equal(nextBillNoForToday([], now), 1);
+  // Pre-migration bills without bill_date fall back to their IST date.
+  assert.equal(
+    nextBillNoForToday([{ billNo: 7, date: '2026-12-25T04:00:00Z' }], now),
+    8
+  );
 });
 
 console.log(`\nAll ${passed} tests passed.`);
