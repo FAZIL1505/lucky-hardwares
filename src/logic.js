@@ -1,0 +1,439 @@
+// Core logic for Lucky Hardwares billing & stock app.
+// Kept separate from the UI so it can be unit-tested in Node.
+
+export const CATEGORIES = [
+  'Sand',
+  'Pipes',
+  'JR TMT Steel',
+  'Ramco Cement',
+  'Cement Sheets',
+  'Water Tanks',
+  'Plumbing',
+  'Berger Paint',
+  'Electronics',
+  'Building Items',
+];
+
+export const UNITS = ['bag', 'kg', 'piece', 'load', 'litre', 'metre', 'bundle', 'box', 'set'];
+
+export function formatINR(n) {
+  const num = Number(n) || 0;
+  return '₹' + num.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+}
+
+export function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+// Sample starter items. Prices are SAMPLE prices only — edit them in the app
+// to match real shop prices. See README.
+export function seedItems() {
+  const rows = [
+    ['River Sand', 'Sand', 'load', 4500, 5500, 8, 2],
+    ['M-Sand', 'Sand', 'load', 3800, 4600, 6, 2],
+    ['PVC Pipe 1 inch', 'Pipes', 'piece', 180, 240, 120, 20],
+    ['PVC Pipe 2 inch', 'Pipes', 'piece', 320, 420, 80, 15],
+    ['CPVC Pipe 3/4 inch', 'Pipes', 'piece', 210, 280, 60, 15],
+    ['JR TMT Steel 8mm', 'JR TMT Steel', 'kg', 62, 72, 2000, 300],
+    ['JR TMT Steel 10mm', 'JR TMT Steel', 'kg', 61, 71, 1800, 300],
+    ['JR TMT Steel 12mm', 'JR TMT Steel', 'kg', 60, 70, 1500, 300],
+    ['Ramco Cement 50kg', 'Ramco Cement', 'bag', 360, 410, 200, 40],
+    ['Ramco Cement Sheet 8ft', 'Cement Sheets', 'piece', 520, 640, 45, 10],
+    ['Ramco Cement Sheet 10ft', 'Cement Sheets', 'piece', 640, 780, 30, 10],
+    ['Water Tank 500L', 'Water Tanks', 'piece', 3200, 3900, 10, 3],
+    ['Water Tank 1000L', 'Water Tanks', 'piece', 5400, 6500, 7, 2],
+    ['Tap / Faucet', 'Plumbing', 'piece', 250, 380, 50, 10],
+    ['PVC Elbow Joint', 'Plumbing', 'piece', 25, 45, 300, 50],
+    ['Ball Valve 1 inch', 'Plumbing', 'piece', 160, 240, 40, 10],
+    ['Berger Paint 1L', 'Berger Paint', 'litre', 380, 470, 35, 8],
+    ['Berger Paint 4L', 'Berger Paint', 'piece', 1450, 1750, 18, 5],
+    ['Berger Primer 1L', 'Berger Paint', 'litre', 220, 290, 28, 8],
+    ['LED Bulb 9W', 'Electronics', 'piece', 70, 110, 150, 30],
+    ['Ceiling Fan', 'Electronics', 'piece', 1650, 2100, 12, 3],
+    ['Electrical Wire 90m', 'Electronics', 'bundle', 950, 1250, 20, 5],
+    ['Bricks', 'Building Items', 'piece', 9, 13, 5000, 1000],
+    ['Binding Wire', 'Building Items', 'kg', 68, 85, 100, 20],
+    ['Nails 2 inch', 'Building Items', 'kg', 75, 100, 60, 15],
+  ];
+  return rows.map(([name, category, unit, buyPrice, sellPrice, qty, lowStockAt], i) => ({
+    id: `item-${i + 1}`,
+    name,
+    category,
+    unit,
+    buyPrice,
+    sellPrice,
+    qty,
+    lowStockAt,
+  }));
+}
+
+export function seedBills(items, now = new Date()) {
+  const byName = Object.fromEntries(items.map((it) => [it.name, it]));
+  const mk = (billNo, daysAgo, customer, lines, discount = 0, gstPct = 0) => {
+    const date = new Date(now);
+    date.setDate(date.getDate() - daysAgo);
+    const cart = lines.map(([name, qty]) => {
+      const it = byName[name];
+      return {
+        itemId: it.id,
+        name: it.name,
+        unit: it.unit,
+        qty,
+        rate: it.sellPrice,
+        buyPrice: it.buyPrice,
+        amount: round2(qty * it.sellPrice),
+      };
+    });
+    const totals = calcBillTotals(cart, discount, gstPct);
+    return {
+      id: `bill-${billNo}`,
+      billNo,
+      date: date.toISOString(),
+      customer,
+      phone: '',
+      lines: cart,
+      discount,
+      gstPct,
+      ...totals,
+      sample: true,
+    };
+  };
+  return [
+    mk(1, 1, 'Sample Customer', [['Ramco Cement 50kg', 10], ['JR TMT Steel 10mm', 100]]),
+    mk(2, 0, 'Sample Customer', [['PVC Pipe 1 inch', 20], ['PVC Elbow Joint', 40]]),
+    mk(3, 0, 'Sample Customer', [['Berger Paint 4L', 2], ['Berger Primer 1L', 2]], 100, 0),
+  ];
+}
+
+export function seedData(now = new Date()) {
+  const items = seedItems();
+  const bills = seedBills(items, now);
+  return { items, bills, nextBillNo: bills.length + 1 };
+}
+
+// cart lines: [{itemId, name, unit, qty, rate, buyPrice}]
+export function calcBillTotals(lines, discount = 0, gstPct = 0) {
+  const subtotal = round2(lines.reduce((s, l) => s + l.qty * l.rate, 0));
+  const disc = Math.min(round2(discount), subtotal);
+  const taxable = round2(subtotal - disc);
+  const gstAmount = round2((taxable * (Number(gstPct) || 0)) / 100);
+  const total = round2(taxable + gstAmount);
+  const profit = round2(
+    lines.reduce((s, l) => s + (l.buyPrice ? (l.rate - l.buyPrice) * l.qty : 0), 0) - disc
+  );
+  return { subtotal, discount: disc, gstAmount, total, profit };
+}
+
+export function validateCart(lines, items) {
+  const errors = [];
+  if (!lines.length) errors.push('Add at least one item to the bill.');
+  for (const line of lines) {
+    const item = items.find((i) => i.id === line.itemId);
+    if (!item) {
+      errors.push(`${line.name}: item not found in stock.`);
+    } else if (!(line.qty > 0)) {
+      errors.push(`${line.name}: quantity must be more than 0.`);
+    } else if (line.qty > item.qty) {
+      errors.push(
+        `${line.name}: only ${item.qty} ${item.unit} in stock, but bill has ${line.qty}.`
+      );
+    }
+  }
+  return errors;
+}
+
+// Returns a NEW items array with quantities reduced by the bill lines.
+export function applyBillToStock(items, lines) {
+  return items.map((item) => {
+    const line = lines.find((l) => l.itemId === item.id);
+    if (!line) return item;
+    return { ...item, qty: round2(item.qty - line.qty) };
+  });
+}
+
+export function adjustStock(items, itemId, delta) {
+  return items.map((item) =>
+    item.id === itemId ? { ...item, qty: Math.max(0, round2(item.qty + delta)) } : item
+  );
+}
+
+export function isLowStock(item) {
+  return item.qty <= item.lowStockAt;
+}
+
+export function lowStockItems(items) {
+  return items.filter(isLowStock).sort((a, b) => a.qty - b.qty);
+}
+
+export function stockValue(items) {
+  return round2(items.reduce((s, i) => s + i.qty * i.sellPrice, 0));
+}
+
+export function isSameDay(iso, date = new Date()) {
+  const d = new Date(iso);
+  return (
+    d.getFullYear() === date.getFullYear() &&
+    d.getMonth() === date.getMonth() &&
+    d.getDate() === date.getDate()
+  );
+}
+
+export function salesByDay(bills, days = 7, now = new Date()) {
+  const out = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const date = new Date(now);
+    date.setDate(date.getDate() - i);
+    const dayBills = bills.filter((b) => isSameDay(b.date, date));
+    out.push({
+      date,
+      label: date.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }),
+      total: round2(dayBills.reduce((s, b) => s + b.total, 0)),
+      bills: dayBills.length,
+    });
+  }
+  return out;
+}
+
+export function topSellingItems(bills, limit = 5) {
+  const map = new Map();
+  for (const bill of bills) {
+    for (const line of bill.lines) {
+      const cur = map.get(line.name) || { name: line.name, unit: line.unit, qty: 0, amount: 0 };
+      cur.qty = round2(cur.qty + line.qty);
+      cur.amount = round2(cur.amount + line.qty * line.rate);
+      map.set(line.name, cur);
+    }
+  }
+  return [...map.values()].sort((a, b) => b.amount - a.amount).slice(0, limit);
+}
+
+function csvCell(v) {
+  const s = String(v ?? '');
+  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+export function itemsToCSV(items) {
+  const head = 'Name,Category,Unit,Buying Price,Selling Price,Stock Qty,Low Stock Alert,Stock Value';
+  const rows = items.map((i) =>
+    [i.name, i.category, i.unit, i.buyPrice, i.sellPrice, i.qty, i.lowStockAt, round2(i.qty * i.sellPrice)]
+      .map(csvCell)
+      .join(',')
+  );
+  return [head, ...rows].join('\n');
+}
+
+export function billsToCSV(bills) {
+  const head = 'Bill No,Date,Customer,Phone,Items,Subtotal,Discount,GST %,GST Amount,Total,Profit Estimate';
+  const rows = bills.map((b) =>
+    [
+      b.billNo,
+      new Date(b.date).toLocaleString('en-IN'),
+      b.customer || '',
+      b.phone || '',
+      b.lines.map((l) => `${l.name} x${l.qty}`).join('; '),
+      b.subtotal,
+      b.discount,
+      b.gstPct,
+      b.gstAmount,
+      b.total,
+      b.profit,
+    ]
+      .map(csvCell)
+      .join(',')
+  );
+  return [head, ...rows].join('\n');
+}
+
+// ---------- Excel / CSV stock import & export ----------
+
+export const IMPORT_FIELDS = [
+  ['name', 'Item name *'],
+  ['category', 'Category'],
+  ['unit', 'Unit'],
+  ['buyPrice', 'Buying Price'],
+  ['sellPrice', 'Selling Price'],
+  ['qty', 'Quantity'],
+  ['lowStockAt', 'Low Stock Alert'],
+];
+
+const HEADER_ALIASES = {
+  name: ['item', 'name', 'product', 'itemname', 'productname', 'material', 'description', 'items'],
+  category: ['category', 'type', 'group', 'itemcategory'],
+  unit: ['unit', 'uom', 'units', 'measure'],
+  buyPrice: ['buyingprice', 'buyprice', 'cost', 'costprice', 'purchaseprice', 'buyingrate', 'purchase rate'],
+  sellPrice: ['sellingprice', 'sellprice', 'price', 'rate', 'sellingrate', 'mrp', 'saleprice'],
+  qty: ['quantity', 'stock', 'qty', 'stockqty', 'stockquantity', 'available', 'inventory', 'stockinhand'],
+  lowStockAt: ['lowstock', 'reorder', 'reorderlevel', 'lowstockalert', 'alert', 'minstock', 'minimumstock', 'lowstockat'],
+};
+
+export function normalizeHeader(h) {
+  return String(h ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+// headers: array of column header strings from the sheet.
+// Returns { field: headerStringOrNull } best-guess mapping.
+export function detectMapping(headers) {
+  const normalized = headers.map((h) => [h, normalizeHeader(h)]);
+  const mapping = {};
+  const used = new Set();
+  for (const [field] of IMPORT_FIELDS) {
+    const aliases = HEADER_ALIASES[field].map(normalizeHeader);
+    const hit = normalized.find(([h, n]) => !used.has(h) && aliases.includes(n));
+    mapping[field] = hit ? hit[0] : null;
+    if (hit) used.add(hit[0]);
+  }
+  return mapping;
+}
+
+function toNumber(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(String(v).replace(/[₹,\s]/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
+// rows: array of objects keyed by sheet headers. mapping: {field: header|null}
+// Returns { items, skipped, errors } where items are parsed stock items (no id yet).
+export function rowsToImport(rows, mapping) {
+  const items = [];
+  const errors = [];
+  let skipped = 0;
+  if (!mapping.name) {
+    return {
+      items,
+      skipped: rows.length,
+      errors: ['Item name column not found. Please map the column that has item names.'],
+    };
+  }
+  rows.forEach((row, idx) => {
+    const get = (field) => (mapping[field] ? row[mapping[field]] : undefined);
+    const name = String(get('name') ?? '').trim();
+    if (!name) {
+      skipped++;
+      return;
+    }
+    const sellPrice = toNumber(get('sellPrice'));
+    const buyPrice = toNumber(get('buyPrice'));
+    const qty = toNumber(get('qty'));
+    const lowStockAt = toNumber(get('lowStockAt'));
+    if (mapping.sellPrice && sellPrice === null) {
+      skipped++;
+      errors.push(`Row ${idx + 2} (${name}): selling price is not a number — skipped.`);
+      return;
+    }
+    items.push({
+      name,
+      category: String(get('category') ?? '').trim() || 'Building Items',
+      unit: String(get('unit') ?? '').trim().toLowerCase() || 'piece',
+      buyPrice: buyPrice ?? 0,
+      sellPrice: sellPrice ?? 0,
+      qty: qty ?? 0,
+      lowStockAt: lowStockAt ?? 5,
+    });
+  });
+  return { items, skipped, errors };
+}
+
+// Merge imported items into existing stock. Match by name (case-insensitive):
+// existing items are updated, new items are added.
+// Returns { items, added, updated }.
+export function normalizeItemName(name) {
+  return String(name ?? '').trim().toLowerCase();
+}
+
+// If the same item name appears twice in one sheet, keep the LAST row
+// (matches the database upsert-by-name behaviour).
+export function dedupeImportItems(imported) {
+  const byName = new Map();
+  for (const item of imported) byName.set(normalizeItemName(item.name), item);
+  return [...byName.values()];
+}
+
+export function mergeImport(existing, imported) {
+  const result = existing.map((i) => ({ ...i }));
+  const indexByName = new Map(result.map((i, idx) => [i.name.trim().toLowerCase(), idx]));
+  let added = 0;
+  let updated = 0;
+  imported.forEach((imp, n) => {
+    const key = imp.name.trim().toLowerCase();
+    if (indexByName.has(key)) {
+      const idx = indexByName.get(key);
+      result[idx] = { ...result[idx], ...imp, id: result[idx].id };
+      updated++;
+    } else {
+      indexByName.set(key, result.length);
+      result.push({ ...imp, id: `item-import-${Date.now()}-${n}` });
+      added++;
+    }
+  });
+  return { items: result, added, updated };
+}
+
+export const EXPORT_HEADERS = [
+  'Item',
+  'Category',
+  'Unit',
+  'Buying Price',
+  'Selling Price',
+  'Quantity',
+  'Low Stock',
+];
+
+export function stockExportRows(items) {
+  return items.map((i) => ({
+    Item: i.name,
+    Category: i.category,
+    Unit: i.unit,
+    'Buying Price': i.buyPrice,
+    'Selling Price': i.sellPrice,
+    Quantity: i.qty,
+    'Low Stock': i.lowStockAt,
+  }));
+}
+
+export function billsExportRows(bills) {
+  return bills.map((b) => ({
+    'Bill No': b.billNo,
+    Date: new Date(b.date).toLocaleString('en-IN'),
+    Customer: b.customer || '',
+    Phone: b.phone || '',
+    Items: b.lines.map((l) => `${l.name} x${l.qty}`).join('; '),
+    Subtotal: b.subtotal,
+    Discount: b.discount,
+    'GST %': b.gstPct,
+    'GST Amount': b.gstAmount,
+    Total: b.total,
+    'Profit Estimate': b.profit,
+  }));
+}
+
+export function templateRows() {
+  return [
+    {
+      Item: 'Ramco Cement 50kg',
+      Category: 'Ramco Cement',
+      Unit: 'bag',
+      'Buying Price': 360,
+      'Selling Price': 410,
+      Quantity: 200,
+      'Low Stock': 40,
+    },
+    {
+      Item: 'JR TMT Steel 10mm',
+      Category: 'JR TMT Steel',
+      Unit: 'kg',
+      'Buying Price': 61,
+      'Selling Price': 71,
+      Quantity: 1800,
+      'Low Stock': 300,
+    },
+    {
+      Item: 'PVC Pipe 1 inch',
+      Category: 'Pipes',
+      Unit: 'piece',
+      'Buying Price': 180,
+      'Selling Price': 240,
+      Quantity: 120,
+      'Low Stock': 20,
+    },
+  ];
+}

@@ -1,0 +1,369 @@
+-- Lucky Hardwares private app — Supabase database setup
+-- Paste this WHOLE file into Supabase Dashboard -> SQL Editor -> Run.
+-- Safe to run again (idempotent): it does not delete existing stock or bills.
+--
+-- Security model:
+--   * Every row belongs to one login (owner_id = auth.uid()).
+--   * Row Level Security is ON for every table, so a logged-in user can
+--     only ever read/write their own rows. The public anon key alone
+--     (without login) can read/write nothing.
+--   * Bills are created ONLY through create_bill(), which locks the stock
+--     rows, checks quantities, computes totals from database prices, and
+--     reduces stock in the same transaction. Two devices billing at the
+--     same time cannot oversell the same stock.
+
+create extension if not exists pgcrypto;
+
+-- ---------------------------------------------------------------- tables
+create table if not exists public.items (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  name text not null check (btrim(name) <> ''),
+  name_key text generated always as (lower(btrim(name))) stored,
+  category text not null default 'Building Items',
+  unit text not null default 'piece',
+  buy_price numeric(14, 2) not null default 0 check (buy_price >= 0),
+  sell_price numeric(14, 2) not null default 0 check (sell_price >= 0),
+  qty numeric(14, 3) not null default 0 check (qty >= 0),
+  low_stock_at numeric(14, 3) not null default 5 check (low_stock_at >= 0),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (owner_id, name_key)
+);
+
+create table if not exists public.bills (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  bill_no bigint not null check (bill_no > 0),
+  customer_name text not null default '',
+  customer_phone text not null default '',
+  subtotal numeric(14, 2) not null default 0 check (subtotal >= 0),
+  discount numeric(14, 2) not null default 0 check (discount >= 0),
+  gst_pct numeric(6, 2) not null default 0 check (gst_pct >= 0 and gst_pct <= 100),
+  gst_amount numeric(14, 2) not null default 0 check (gst_amount >= 0),
+  total numeric(14, 2) not null default 0 check (total >= 0),
+  profit numeric(14, 2) not null default 0,
+  created_at timestamptz not null default now(),
+  unique (owner_id, bill_no)
+);
+
+create table if not exists public.bill_items (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  bill_id uuid not null references public.bills (id) on delete cascade,
+  item_id uuid references public.items (id) on delete set null,
+  item_name text not null,
+  unit text not null default 'piece',
+  qty numeric(14, 3) not null check (qty > 0),
+  rate numeric(14, 2) not null default 0 check (rate >= 0),
+  buy_price numeric(14, 2) not null default 0 check (buy_price >= 0),
+  amount numeric(14, 2) not null default 0 check (amount >= 0),
+  created_at timestamptz not null default now()
+);
+
+-- Per-owner bill number counter (locked inside create_bill).
+create table if not exists public.bill_counters (
+  owner_id uuid primary key references auth.users (id) on delete cascade,
+  next_no bigint not null default 1 check (next_no > 0)
+);
+
+create index if not exists items_owner_category_idx on public.items (owner_id, category);
+create index if not exists bills_owner_created_idx on public.bills (owner_id, created_at desc);
+create index if not exists bill_items_bill_idx on public.bill_items (bill_id);
+create index if not exists bill_items_owner_idx on public.bill_items (owner_id);
+
+-- ------------------------------------------------------------- updated_at
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists items_set_updated_at on public.items;
+create trigger items_set_updated_at
+  before update on public.items
+  for each row execute function public.set_updated_at();
+
+-- ------------------------------------------------------ row level security
+alter table public.items enable row level security;
+alter table public.bills enable row level security;
+alter table public.bill_items enable row level security;
+alter table public.bill_counters enable row level security;
+
+drop policy if exists items_select_own on public.items;
+create policy items_select_own on public.items
+  for select to authenticated using (auth.uid() = owner_id);
+drop policy if exists items_insert_own on public.items;
+create policy items_insert_own on public.items
+  for insert to authenticated with check (auth.uid() = owner_id);
+drop policy if exists items_update_own on public.items;
+create policy items_update_own on public.items
+  for update to authenticated using (auth.uid() = owner_id) with check (auth.uid() = owner_id);
+drop policy if exists items_delete_own on public.items;
+create policy items_delete_own on public.items
+  for delete to authenticated using (auth.uid() = owner_id);
+
+-- Bills / bill lines: the app reads and (for "delete all bills") deletes its
+-- own. Direct inserts/updates are NOT allowed; create_bill() does that.
+drop policy if exists bills_select_own on public.bills;
+create policy bills_select_own on public.bills
+  for select to authenticated using (auth.uid() = owner_id);
+drop policy if exists bills_delete_own on public.bills;
+create policy bills_delete_own on public.bills
+  for delete to authenticated using (auth.uid() = owner_id);
+
+drop policy if exists bill_items_select_own on public.bill_items;
+create policy bill_items_select_own on public.bill_items
+  for select to authenticated using (auth.uid() = owner_id);
+drop policy if exists bill_items_delete_own on public.bill_items;
+create policy bill_items_delete_own on public.bill_items
+  for delete to authenticated using (auth.uid() = owner_id);
+
+-- bill_counters is touched only inside create_bill(); no direct policies.
+
+-- ------------------------------------------------------------ adjust stock
+-- Atomic stock in/out. Runs as the caller, so RLS still applies.
+create or replace function public.adjust_stock(p_item_id uuid, p_delta numeric)
+returns public.items
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_item public.items;
+begin
+  if auth.uid() is null then
+    raise exception 'Not logged in';
+  end if;
+  if p_delta is null or p_delta = 0 then
+    raise exception 'Enter a quantity more than 0';
+  end if;
+  update public.items
+     set qty = greatest(0, round(qty + p_delta, 3))
+   where id = p_item_id and owner_id = auth.uid()
+   returning * into v_item;
+  if not found then
+    raise exception 'Item not found';
+  end if;
+  return v_item;
+end;
+$$;
+
+-- ------------------------------------------------------------- Excel import
+-- Upsert many items in one transaction, matched by normalized name.
+-- p_items: [{"name":..., "category":..., "unit":..., "buy_price":...,
+--            "sell_price":..., "qty":..., "low_stock_at":...}, ...]
+-- Returns {"added": n, "updated": n}.
+create or replace function public.import_items(p_items jsonb)
+returns jsonb
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_row jsonb;
+  v_inserted boolean;
+  v_added int := 0;
+  v_updated int := 0;
+begin
+  if auth.uid() is null then
+    raise exception 'Not logged in';
+  end if;
+  if p_items is null or jsonb_typeof(p_items) <> 'array' then
+    raise exception 'No items to import';
+  end if;
+
+  for v_row in select value from jsonb_array_elements(p_items)
+  loop
+    if btrim(coalesce(v_row ->> 'name', '')) = '' then
+      continue;
+    end if;
+    insert into public.items (owner_id, name, category, unit, buy_price, sell_price, qty, low_stock_at)
+    values (
+      auth.uid(),
+      btrim(v_row ->> 'name'),
+      coalesce(nullif(btrim(v_row ->> 'category'), ''), 'Building Items'),
+      coalesce(nullif(btrim(v_row ->> 'unit'), ''), 'piece'),
+      greatest(0, coalesce((v_row ->> 'buy_price')::numeric, 0)),
+      greatest(0, coalesce((v_row ->> 'sell_price')::numeric, 0)),
+      greatest(0, coalesce((v_row ->> 'qty')::numeric, 0)),
+      greatest(0, coalesce((v_row ->> 'low_stock_at')::numeric, 5))
+    )
+    on conflict (owner_id, name_key) do update set
+      name = excluded.name,
+      category = excluded.category,
+      unit = excluded.unit,
+      buy_price = excluded.buy_price,
+      sell_price = excluded.sell_price,
+      qty = excluded.qty,
+      low_stock_at = excluded.low_stock_at
+    returning (xmax = 0) into v_inserted;
+
+    if v_inserted then
+      v_added := v_added + 1;
+    else
+      v_updated := v_updated + 1;
+    end if;
+  end loop;
+
+  return jsonb_build_object('added', v_added, 'updated', v_updated);
+end;
+$$;
+
+-- ------------------------------------------------------------------- bills
+-- Create a bill atomically: lock stock rows, verify quantities, compute
+-- totals from DATABASE prices (client-sent prices are ignored), insert
+-- bill + lines, reduce stock. Any failure rolls everything back.
+-- p_lines: [{"item_id": uuid, "qty": number}, ...]
+-- Returns the created bill as JSON including its lines.
+create or replace function public.create_bill(
+  p_customer_name text,
+  p_customer_phone text,
+  p_discount numeric,
+  p_gst_pct numeric,
+  p_lines jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_line record;
+  v_item public.items;
+  v_bill public.bills;
+  v_bill_no bigint;
+  v_subtotal numeric(14, 2) := 0;
+  v_discount numeric(14, 2) := greatest(0, coalesce(p_discount, 0));
+  v_gst_pct numeric(6, 2) := coalesce(p_gst_pct, 0);
+  v_taxable numeric(14, 2);
+  v_gst_amount numeric(14, 2);
+  v_total numeric(14, 2);
+  v_profit numeric(14, 2) := 0;
+  v_lines jsonb := '[]'::jsonb;
+begin
+  if v_owner is null then
+    raise exception 'Not logged in';
+  end if;
+  if p_lines is null or jsonb_typeof(p_lines) <> 'array' or jsonb_array_length(p_lines) = 0 then
+    raise exception 'Add at least one item to the bill';
+  end if;
+  if v_gst_pct < 0 or v_gst_pct > 100 then
+    raise exception 'GST %% must be between 0 and 100';
+  end if;
+
+  -- Aggregate duplicate items, then lock rows in a stable order so two
+  -- devices billing at once queue up instead of deadlocking/overselling.
+  for v_line in
+    select (elem ->> 'item_id')::uuid as item_id,
+           sum((elem ->> 'qty')::numeric) as qty
+      from jsonb_array_elements(p_lines) as elem
+     group by (elem ->> 'item_id')::uuid
+     order by (elem ->> 'item_id')::uuid
+  loop
+    if v_line.qty is null or v_line.qty <= 0 then
+      raise exception 'Quantity must be more than 0';
+    end if;
+
+    select * into v_item
+      from public.items
+     where id = v_line.item_id and owner_id = v_owner
+       for update;
+    if not found then
+      raise exception 'An item in this bill was not found in your stock';
+    end if;
+    if v_line.qty > v_item.qty then
+      raise exception '%: only % % in stock, but bill has %',
+        v_item.name, v_item.qty, v_item.unit, v_line.qty;
+    end if;
+
+    v_subtotal := v_subtotal + round(v_line.qty * v_item.sell_price, 2);
+    v_profit := v_profit + round((v_item.sell_price - v_item.buy_price) * v_line.qty, 2);
+    v_lines := v_lines || jsonb_build_object(
+      'item_id', v_item.id,
+      'name', v_item.name,
+      'unit', v_item.unit,
+      'qty', v_line.qty,
+      'rate', v_item.sell_price,
+      'buy_price', v_item.buy_price,
+      'amount', round(v_line.qty * v_item.sell_price, 2)
+    );
+  end loop;
+
+  v_discount := least(v_discount, v_subtotal);
+  v_taxable := v_subtotal - v_discount;
+  v_gst_amount := round(v_taxable * v_gst_pct / 100, 2);
+  v_total := v_taxable + v_gst_amount;
+  v_profit := v_profit - v_discount;
+
+  insert into public.bill_counters (owner_id, next_no)
+  values (v_owner, 1)
+  on conflict (owner_id) do nothing;
+
+  select next_no into v_bill_no
+    from public.bill_counters
+   where owner_id = v_owner
+     for update;
+
+  update public.bill_counters
+     set next_no = next_no + 1
+   where owner_id = v_owner;
+
+  insert into public.bills (
+    owner_id, bill_no, customer_name, customer_phone,
+    subtotal, discount, gst_pct, gst_amount, total, profit
+  ) values (
+    v_owner, v_bill_no,
+    btrim(coalesce(p_customer_name, '')),
+    btrim(coalesce(p_customer_phone, '')),
+    v_subtotal, v_discount, v_gst_pct, v_gst_amount, v_total, v_profit
+  ) returning * into v_bill;
+
+  insert into public.bill_items (
+    owner_id, bill_id, item_id, item_name, unit, qty, rate, buy_price, amount
+  )
+  select v_owner, v_bill.id,
+         (elem ->> 'item_id')::uuid,
+         elem ->> 'name',
+         elem ->> 'unit',
+         (elem ->> 'qty')::numeric,
+         (elem ->> 'rate')::numeric,
+         (elem ->> 'buy_price')::numeric,
+         (elem ->> 'amount')::numeric
+    from jsonb_array_elements(v_lines) as elem;
+
+  update public.items i
+     set qty = round(i.qty - (elem ->> 'qty')::numeric, 3)
+    from jsonb_array_elements(v_lines) as elem
+   where i.id = (elem ->> 'item_id')::uuid
+     and i.owner_id = v_owner;
+
+  return jsonb_build_object(
+    'id', v_bill.id,
+    'bill_no', v_bill.bill_no,
+    'customer_name', v_bill.customer_name,
+    'customer_phone', v_bill.customer_phone,
+    'subtotal', v_bill.subtotal,
+    'discount', v_bill.discount,
+    'gst_pct', v_bill.gst_pct,
+    'gst_amount', v_bill.gst_amount,
+    'total', v_bill.total,
+    'profit', v_bill.profit,
+    'created_at', v_bill.created_at,
+    'lines', v_lines
+  );
+end;
+$$;
+
+-- Only logged-in users may call the functions. Never the anon/public role.
+revoke all on function public.adjust_stock(uuid, numeric) from public, anon;
+revoke all on function public.import_items(jsonb) from public, anon;
+revoke all on function public.create_bill(text, text, numeric, numeric, jsonb) from public, anon;
+grant execute on function public.adjust_stock(uuid, numeric) to authenticated;
+grant execute on function public.import_items(jsonb) to authenticated;
+grant execute on function public.create_bill(text, text, numeric, numeric, jsonb) to authenticated;
