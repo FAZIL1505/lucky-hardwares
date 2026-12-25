@@ -605,7 +605,7 @@ export function nextBillNoForToday(bills = [], now = new Date()) {
   return maxToday + 1;
 }
 
-// ---------- Daily profit + sales report (for email + Reports preview) ----------
+// ---------- Daily profit + sales report (Reports tab) ----------
 
 function lookupItem(itemsById, itemId) {
   if (!itemsById || !itemId) return null;

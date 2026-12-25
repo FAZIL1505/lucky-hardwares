@@ -1352,9 +1352,9 @@ function Reports({ items, bills, returns = [] }) {
         </div>
       </div>
 
-      <h2>📧 Daily Report Preview</h2>
+      <h2>📊 Daily Report</h2>
       <p className="hint">
-        Email-la automatic-a pogum report idhe dhaan. Date select panni check pannikalam.
+        Innaiki full sales + profit report. Date select panni pazhaya naal report-um paakalam.
       </p>
       <div className="btn-row">
         <input
