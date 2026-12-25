@@ -31,6 +31,8 @@ import {
   totalRefunds,
   refundsOnDay,
   nextBillNoForToday,
+  istDateString,
+  dailyReport,
 } from './logic.js';
 import {
   isConfigured,
@@ -1310,6 +1312,15 @@ function ReturnPanel({ bill, returns, close, onReturn }) {
 }
 
 function Reports({ items, bills, returns = [] }) {
+  const [reportDate, setReportDate] = useState(() => istDateString());
+  const itemsById = useMemo(
+    () => Object.fromEntries(items.map((i) => [i.id, i])),
+    [items]
+  );
+  const daily = useMemo(
+    () => dailyReport(bills, returns, itemsById, reportDate),
+    [bills, returns, itemsById, reportDate]
+  );
   const days = salesByDay(bills, 7, new Date(), returns);
   const maxDay = Math.max(...days.map((d) => d.total), 1);
   const top = topSellingItems(bills, 5);
@@ -1340,6 +1351,69 @@ function Reports({ items, bills, returns = [] }) {
           <small>From buying vs selling price</small>
         </div>
       </div>
+
+      <h2>📧 Daily Report Preview</h2>
+      <p className="hint">
+        Email-la automatic-a pogum report idhe dhaan. Date select panni check pannikalam.
+      </p>
+      <div className="btn-row">
+        <input
+          type="date"
+          value={reportDate}
+          max={istDateString()}
+          onChange={(e) => e.target.value && setReportDate(e.target.value)}
+          aria-label="Report date"
+        />
+      </div>
+      <div className="cards">
+        <div className="card">
+          <span>Net Sales · {daily.date}</span>
+          <strong>{formatINR(daily.netSales)}</strong>
+          <small>
+            {daily.billCount} bills · gross {formatINR(daily.grossSales)}
+            {daily.refunds > 0 ? ` · refund −${formatINR(daily.refunds)}` : ''}
+          </small>
+        </div>
+        <div className="card big">
+          <span>Profit Estimate</span>
+          <strong>{formatINR(daily.profit)}</strong>
+          <small>
+            margin {daily.profitMarginPct}% · buying cost {formatINR(daily.totalCost)}
+          </small>
+        </div>
+      </div>
+      {daily.unknownCostCount > 0 && (
+        <p className="error">
+          ⚠ Buying price illaadha items ({daily.unknownCostCount}):{' '}
+          {daily.unknownCostItems.join(', ')} — ivanga cost profit-la serkala.
+        </p>
+      )}
+      {daily.itemWise.length === 0 ? (
+        <p className="empty">Andha date-la sales illa.</p>
+      ) : (
+        <div className="preview-table-wrap">
+          <table className="preview-table">
+            <thead>
+              <tr>
+                <th>Item</th><th>Sold</th><th>Return</th>
+                <th>Sales</th><th>Cost</th><th>Profit</th>
+              </tr>
+            </thead>
+            <tbody>
+              {daily.itemWise.map((e) => (
+                <tr key={e.name}>
+                  <td>{e.name}{e.unknownCost ? ' ⚠' : ''}</td>
+                  <td>{e.qtySold} {e.unit}</td>
+                  <td>{e.qtyReturned || '—'}</td>
+                  <td>{formatINR(e.sales)}</td>
+                  <td>{formatINR(e.cost)}</td>
+                  <td><strong>{formatINR(e.profit)}</strong></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       <h2>Sales — Last 7 Days</h2>
       <div className="list">

@@ -24,6 +24,7 @@ import {
   salesByDay,
   istDateString,
   nextBillNoForToday,
+  dailyReport,
 } from '../src/logic.js';
 
 let passed = 0;
@@ -308,6 +309,65 @@ check('daily bill numbering restarts from 1 (Asia/Kolkata)', () => {
     nextBillNoForToday([{ billNo: 7, date: '2026-12-25T04:00:00Z' }], now),
     8
   );
+});
+
+
+check('dailyReport: sales, refunds, profit, item-wise (IST day)', () => {
+  const itemsById = {
+    i1: { id: 'i1', name: 'Cement', buyPrice: 360 },
+    i2: { id: 'i2', name: 'Pipe', buyPrice: 0 },
+  };
+  const bills = [
+    { id: 'b1', billDate: '2026-12-25', date: '2026-12-25T04:00:00Z',
+      subtotal: 4100, total: 4100,
+      lines: [{ billItemId: 'bi1', itemId: 'i1', name: 'Cement', unit: 'bag', qty: 10, rate: 410, buyPrice: 360 }] },
+    // 10% discount bill: factor 0.9
+    { id: 'b2', billDate: '2026-12-25', date: '2026-12-25T05:00:00Z',
+      subtotal: 1000, total: 900,
+      lines: [{ billItemId: 'bi2', itemId: 'i2', name: 'Pipe', unit: 'piece', qty: 5, rate: 200, buyPrice: 0 }] },
+    // yesterday's bill: excluded from gross, but its return today counts
+    { id: 'b0', billDate: '2026-12-24', date: '2026-12-24T04:00:00Z',
+      subtotal: 410, total: 410,
+      lines: [{ billItemId: 'bi0', itemId: 'i1', name: 'Cement', unit: 'bag', qty: 1, rate: 410, buyPrice: 360 }] },
+  ];
+  const returns = [
+    { id: 'r1', billId: 'b1', refund: 820, date: '2026-12-25T10:00:00Z',
+      lines: [{ billItemId: 'bi1', itemId: 'i1', name: 'Cement', qty: 2, price: 410, condition: 'good' }] },
+    { id: 'r2', billId: 'b0', refund: 410, date: '2026-12-25T11:00:00Z',
+      lines: [{ billItemId: 'bi0', itemId: 'i1', name: 'Cement', qty: 1, price: 410, condition: 'damaged' }] },
+    { id: 'r3', billId: 'b1', refund: 410, date: '2026-12-24T10:00:00Z',
+      lines: [{ billItemId: 'bi1', itemId: 'i1', name: 'Cement', qty: 1, price: 410, condition: 'good' }] },
+  ];
+  const r = dailyReport(bills, returns, itemsById, '2026-12-25');
+  assert.equal(r.billCount, 2);
+  assert.equal(r.grossSales, 5000);
+  assert.equal(r.refunds, 1230);
+  assert.equal(r.netSales, 3770);
+  // cost: cement 10x360 - good return 2x360 = 2880; damaged return no recovery; pipe unknown
+  assert.equal(r.totalCost, 2880);
+  assert.equal(r.profit, 890);
+  assert.equal(r.unknownCostCount, 1);
+  assert.deepEqual(r.unknownCostItems, ['Pipe']);
+  const cementRow = r.itemWise.find((e) => e.name === 'Cement');
+  assert.equal(cementRow.qtySold, 10);
+  assert.equal(cementRow.qtyReturned, 3);
+  assert.equal(cementRow.netQty, 7);
+  assert.equal(cementRow.sales, 2870); // 4100 - 820 - 410
+  assert.equal(cementRow.profit, -10); // 2870 - 2880 (damaged bag cost lost)
+  const pipeRow = r.itemWise.find((e) => e.name === 'Pipe');
+  assert.equal(pipeRow.sales, 900); // discount factor applied
+  assert.equal(pipeRow.unknownCost, true);
+  assert.equal(r.itemWise[0].name, 'Cement'); // sorted by sales desc
+  assert.equal(r.topItems.length, 2);
+});
+
+check('dailyReport: empty day is all zeros', () => {
+  const r = dailyReport([], [], {}, '2026-12-25');
+  assert.equal(r.billCount, 0);
+  assert.equal(r.netSales, 0);
+  assert.equal(r.profit, 0);
+  assert.equal(r.profitMarginPct, 0);
+  assert.deepEqual(r.itemWise, []);
 });
 
 console.log(`\nAll ${passed} tests passed.`);

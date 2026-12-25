@@ -604,3 +604,138 @@ export function nextBillNoForToday(bills = [], now = new Date()) {
     .reduce((m, b) => Math.max(m, Number(b.billNo) || 0), 0);
   return maxToday + 1;
 }
+
+// ---------- Daily profit + sales report (for email + Reports preview) ----------
+
+function lookupItem(itemsById, itemId) {
+  if (!itemsById || !itemId) return null;
+  if (itemsById instanceof Map) return itemsById.get(itemId) || null;
+  if (Array.isArray(itemsById)) return itemsById.find((i) => i.id === itemId) || null;
+  return itemsById[itemId] || null;
+}
+
+// Buying price for a sold/returned line: the price captured on the bill
+// line first, then the item's current buying price. 0/missing = unknown.
+function lineBuyPrice(line, itemsById) {
+  if (Number(line?.buyPrice) > 0) return Number(line.buyPrice);
+  const item = lookupItem(itemsById, line?.itemId);
+  if (item && Number(item.buyPrice) > 0) return Number(item.buyPrice);
+  return null;
+}
+
+// One shop day (Asia/Kolkata) report.
+//   bills, returns: full arrays as loaded by db.js (any dates; filtered here)
+//   itemsById: Map / object / array of stock items (for buying prices)
+//   dateIST: 'YYYY-MM-DD' shop day
+// Day-activity view: bills issued that day, refunds given that day (a return
+// of yesterday's bill counts against today, when the money went back).
+// Item sales use each bill's total/subtotal factor so discount and GST are
+// spread proportionally, exactly like refunds. Profit is an ESTIMATE:
+// net sales minus buying-price cost. Good-condition returns recover their
+// cost (item back in stock); damaged returns do not. Items with no buying
+// price are flagged unknownCost, excluded from cost, and counted.
+export function dailyReport(bills = [], returns = [], itemsById = {}, dateIST = istDateString()) {
+  const dayBills = (bills || []).filter((b) => billDayKey(b) === dateIST);
+  const dayReturns = (returns || []).filter((r) => istDateString(r.date) === dateIST);
+  const billById = new Map((bills || []).map((b) => [b.id, b]));
+  const billLineById = new Map();
+  for (const b of bills || []) {
+    for (const l of b.lines || []) if (l.billItemId) billLineById.set(l.billItemId, l);
+  }
+
+  const grossSales = round2(dayBills.reduce((s, b) => s + (Number(b.total) || 0), 0));
+  const refunds = round2(dayReturns.reduce((s, r) => s + (Number(r.refund) || 0), 0));
+  const netSales = round2(grossSales - refunds);
+
+  const byItem = new Map();
+  const entryFor = (name, unit) => {
+    const key = normalizeItemName(name);
+    if (!byItem.has(key)) {
+      byItem.set(key, {
+        name: name || 'Item',
+        unit: unit || 'piece',
+        qtySold: 0,
+        qtyReturned: 0,
+        netQty: 0,
+        sales: 0,
+        cost: 0,
+        profit: 0,
+        unknownCost: false,
+      });
+    }
+    return byItem.get(key);
+  };
+
+  for (const bill of dayBills) {
+    const factor = bill.subtotal > 0 ? bill.total / bill.subtotal : 1;
+    for (const line of bill.lines || []) {
+      const e = entryFor(line.name, line.unit);
+      const qty = Number(line.qty) || 0;
+      e.qtySold = round2(e.qtySold + qty);
+      e.sales = round2(e.sales + qty * (Number(line.rate) || 0) * factor);
+      const buy = lineBuyPrice(line, itemsById);
+      if (buy === null) e.unknownCost = true;
+      else e.cost = round2(e.cost + qty * buy);
+    }
+  }
+
+  for (const ret of dayReturns) {
+    const bill = billById.get(ret.billId);
+    const factor = bill && bill.subtotal > 0 ? bill.total / bill.subtotal : 1;
+    // Allocate the actual refund across its lines by line value.
+    const raw = (ret.lines || []).map(
+      (l) => (Number(l.qty) || 0) * (Number(l.price) || 0) * factor
+    );
+    const rawTotal = raw.reduce((s, v) => s + v, 0);
+    (ret.lines || []).forEach((line, i) => {
+      const orig = billLineById.get(line.billItemId);
+      const e = entryFor(line.name || orig?.name, orig?.unit);
+      const qty = Number(line.qty) || 0;
+      e.qtyReturned = round2(e.qtyReturned + qty);
+      const share =
+        rawTotal > 0 ? ((Number(ret.refund) || 0) * raw[i]) / rawTotal : raw[i];
+      e.sales = round2(e.sales - share);
+      // Only good-condition returns recover cost (item is back in stock).
+      if ((line.condition || 'good') === 'good') {
+        const buy = lineBuyPrice(
+          { buyPrice: orig?.buyPrice, itemId: line.itemId ?? orig?.itemId },
+          itemsById
+        );
+        if (buy === null) e.unknownCost = true;
+        else e.cost = round2(e.cost - qty * buy);
+      }
+    });
+  }
+
+  const itemWise = [...byItem.values()]
+    .map((e) => ({
+      ...e,
+      netQty: round2(e.qtySold - e.qtyReturned),
+      sales: round2(e.sales),
+      cost: round2(e.cost),
+      profit: round2(e.sales - e.cost),
+    }))
+    .sort((a, b) => b.sales - a.sales);
+
+  const totalCost = round2(itemWise.reduce((s, e) => s + e.cost, 0));
+  const profit = round2(netSales - totalCost);
+  const unknownCostItems = itemWise.filter((e) => e.unknownCost);
+
+  return {
+    date: dateIST,
+    billCount: dayBills.length,
+    returnCount: dayReturns.length,
+    grossSales,
+    refunds,
+    netSales,
+    totalCost,
+    profit,
+    profitMarginPct: netSales > 0 ? round2((profit / netSales) * 100) : 0,
+    itemWise,
+    topItems: itemWise.slice(0, 5),
+    unknownCostCount: unknownCostItems.length,
+    unknownCostItems: unknownCostItems.map((e) => e.name),
+    profitNote:
+      'Profit estimate: net sales (discount/GST adjust panni) minus buying-price cost. GST/expense separate-a account-la paakanum.',
+  };
+}
