@@ -200,3 +200,14 @@ input, select {
 }
 .row-main small { display: block; color: #5b6b7a; margin-top: 2px; font-size: 13px; }
 @media print { .whatsapp-panel { display: none !important; } }
+
+/* Customer returns (Bills list) */
+.return-btn { white-space: nowrap; font-weight: 700; }
+.return-row {
+  background: #fff; border: 1px solid #e3e9ee; border-radius: 12px;
+  padding: 12px 14px; display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap;
+}
+.return-row small { display: block; color: #5b6b7a; margin-top: 2px; font-size: 13px; }
+.return-qty input { width: 92px; text-align: center; }
+.return-cond select { width: auto; max-width: 220px; }
+@media print { .return-btn { display: none !important; } }

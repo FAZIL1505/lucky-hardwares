@@ -178,16 +178,21 @@ export function isSameDay(iso, date = new Date()) {
   );
 }
 
-export function salesByDay(bills, days = 7, now = new Date()) {
+export function salesByDay(bills, days = 7, now = new Date(), returns = []) {
   const out = [];
   for (let i = days - 1; i >= 0; i--) {
     const date = new Date(now);
     date.setDate(date.getDate() - i);
     const dayBills = bills.filter((b) => isSameDay(b.date, date));
+    const dayRefunds = (returns || [])
+      .filter((r) => isSameDay(r.date, date))
+      .reduce((s, r) => s + (Number(r.refund) || 0), 0);
     out.push({
       date,
       label: date.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }),
-      total: round2(dayBills.reduce((s, b) => s + b.total, 0)),
+      // Net sales: bills minus refunds given that day.
+      total: round2(dayBills.reduce((s, b) => s + b.total, 0) - dayRefunds),
+      refunds: round2(dayRefunds),
       bills: dayBills.length,
     });
   }
@@ -492,4 +497,85 @@ export function whatsappBillUrl(bill, phone = bill?.phone) {
   const number = normalizeWhatsAppNumber(phone);
   if (!number) return '';
   return `https://wa.me/${number}?text=${encodeURIComponent(billWhatsAppMessage(bill))}`;
+}
+
+// ---------- Customer returns (from the Bills list) ----------
+
+// returns: [{ id, billId, refund, date, lines: [{ billItemId, qty, ... }] }]
+// Map of bill_item_id -> total quantity already returned (all conditions).
+export function returnedQtyByBillItem(returns = []) {
+  const map = {};
+  for (const ret of returns || []) {
+    for (const line of ret.lines || []) {
+      if (!line.billItemId) continue;
+      map[line.billItemId] = round2((map[line.billItemId] || 0) + (Number(line.qty) || 0));
+    }
+  }
+  return map;
+}
+
+export function maxReturnQty(billLine, alreadyReturned = 0) {
+  return Math.max(0, round2((Number(billLine?.qty) || 0) - (Number(alreadyReturned) || 0)));
+}
+
+// Refund for return lines [{ billItemId, qty }] against a bill.
+// Discount and GST are applied proportionally: the customer paid
+// bill.total for bill.subtotal worth of items, so each returned rupee of
+// line value refunds total/subtotal rupees. Returning everything refunds
+// exactly the bill total. The database recomputes this server-side.
+export function calcRefund(bill, returnLines = []) {
+  if (!bill) return 0;
+  const byId = new Map((bill.lines || []).map((l) => [l.billItemId, l]));
+  const lineValue = (returnLines || []).reduce((s, rl) => {
+    const line = byId.get(rl.billItemId);
+    if (!line) return s;
+    return s + (Number(rl.qty) || 0) * (Number(line.rate) || 0);
+  }, 0);
+  const factor = bill.subtotal > 0 ? bill.total / bill.subtotal : 1;
+  return round2(lineValue * factor);
+}
+
+// returnLines: [{ billItemId, qty, condition }] — qty 0 lines are ignored.
+// alreadyReturned: map from returnedQtyByBillItem().
+export function validateReturn(bill, returnLines = [], alreadyReturned = {}) {
+  const errors = [];
+  if (!bill) return ['Bill not found.'];
+  const byId = new Map((bill.lines || []).map((l) => [l.billItemId, l]));
+  const totals = new Map();
+  for (const rl of returnLines || []) {
+    const qty = Number(rl.qty) || 0;
+    if (qty === 0) continue;
+    if (!byId.has(rl.billItemId)) {
+      errors.push('An item in this return is not on this bill.');
+      continue;
+    }
+    if (qty < 0) errors.push(`${byId.get(rl.billItemId).name}: return quantity cannot be negative.`);
+    if (rl.condition && !['good', 'damaged'].includes(rl.condition)) {
+      errors.push(`${byId.get(rl.billItemId).name}: choose Good or Damaged.`);
+    }
+    totals.set(rl.billItemId, round2((totals.get(rl.billItemId) || 0) + qty));
+  }
+  if (totals.size === 0) errors.push('Return panna item quantity podunga.');
+  for (const [billItemId, qty] of totals) {
+    const line = byId.get(billItemId);
+    const max = maxReturnQty(line, alreadyReturned[billItemId] || 0);
+    if (qty > max) {
+      errors.push(
+        `${line.name}: sold ${line.qty} ${line.unit || ''}, already returned ${alreadyReturned[billItemId] || 0} — max return ${max}.`
+      );
+    }
+  }
+  return errors;
+}
+
+export function totalRefunds(returns = []) {
+  return round2((returns || []).reduce((s, r) => s + (Number(r.refund) || 0), 0));
+}
+
+export function refundsOnDay(returns = [], date = new Date()) {
+  return round2(
+    (returns || [])
+      .filter((r) => isSameDay(r.date, date))
+      .reduce((s, r) => s + (Number(r.refund) || 0), 0)
+  );
 }

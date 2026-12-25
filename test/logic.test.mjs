@@ -15,6 +15,13 @@ import {
   normalizeWhatsAppNumber,
   billWhatsAppMessage,
   whatsappBillUrl,
+  returnedQtyByBillItem,
+  maxReturnQty,
+  calcRefund,
+  validateReturn,
+  totalRefunds,
+  refundsOnDay,
+  salesByDay,
 } from '../src/logic.js';
 
 let passed = 0;
@@ -186,6 +193,98 @@ check('WhatsApp bill message and wa.me link', () => {
   assert.equal(decodeURIComponent(url.split('?text=')[1]), msg);
   assert.equal(whatsappBillUrl(bill, '123'), '');
   assert.ok(whatsappBillUrl({ ...bill, phone: '' }, '09876543210').startsWith('https://wa.me/919876543210'));
+});
+
+// --- Customer returns ---
+const returnBill = {
+  id: 'bill-1',
+  billNo: 11,
+  lines: [
+    { billItemId: 'bi-1', itemId: 'i1', name: 'Ramco Cement 50kg', unit: 'bag', qty: 10, rate: 410 },
+    { billItemId: 'bi-2', itemId: 'i2', name: 'PVC Pipe 1 inch', unit: 'piece', qty: 5, rate: 240 },
+  ],
+  subtotal: 5300,
+  discount: 300,
+  gstPct: 0,
+  gstAmount: 0,
+  total: 5000,
+};
+
+check('calcRefund applies discount proportionally', () => {
+  // 2 bags = ₹820 of ₹5,300 subtotal; paid ₹5,000 -> refund 820*5000/5300.
+  assert.equal(calcRefund(returnBill, [{ billItemId: 'bi-1', qty: 2 }]), 773.58);
+  // Returning everything refunds exactly the bill total.
+  assert.equal(
+    calcRefund(returnBill, [
+      { billItemId: 'bi-1', qty: 10 },
+      { billItemId: 'bi-2', qty: 5 },
+    ]),
+    5000
+  );
+  assert.equal(calcRefund(returnBill, []), 0);
+  assert.equal(calcRefund(returnBill, [{ billItemId: 'nope', qty: 1 }]), 0);
+});
+
+check('calcRefund with GST and no discount refunds line value plus GST', () => {
+  const gstBill = { ...returnBill, discount: 0, gstPct: 18, gstAmount: 954, total: 6254 };
+  assert.equal(calcRefund(gstBill, [{ billItemId: 'bi-2', qty: 5 }]), 1416); // 1200 * 1.18
+});
+
+check('validateReturn enforces sold minus already returned', () => {
+  const already = { 'bi-1': 8 };
+  assert.equal(maxReturnQty(returnBill.lines[0], 8), 2);
+  assert.deepEqual(
+    validateReturn(returnBill, [{ billItemId: 'bi-1', qty: 2, condition: 'good' }], already),
+    []
+  );
+  const over = validateReturn(returnBill, [{ billItemId: 'bi-1', qty: 3, condition: 'good' }], already);
+  assert.equal(over.length, 1);
+  assert.match(over[0], /max return 2/);
+  // Same item split good + damaged still cannot exceed the max.
+  const split = validateReturn(
+    returnBill,
+    [
+      { billItemId: 'bi-1', qty: 2, condition: 'good' },
+      { billItemId: 'bi-1', qty: 1, condition: 'damaged' },
+    ],
+    already
+  );
+  assert.equal(split.length, 1);
+  assert.ok(validateReturn(returnBill, [], already).length > 0);
+  assert.ok(validateReturn(returnBill, [{ billItemId: 'bi-1', qty: 0 }], already).length > 0);
+  assert.ok(
+    validateReturn(returnBill, [{ billItemId: 'bi-1', qty: 1, condition: 'broken' }], {}).length > 0
+  );
+});
+
+check('returnedQtyByBillItem and refund totals', () => {
+  const returns = [
+    {
+      id: 'r1', billId: 'bill-1', refund: 773.58, date: '2026-12-25T10:00:00',
+      lines: [{ billItemId: 'bi-1', qty: 2, condition: 'good' }],
+    },
+    {
+      id: 'r2', billId: 'bill-1', refund: 226.42, date: '2026-12-24T10:00:00',
+      lines: [
+        { billItemId: 'bi-1', qty: 1, condition: 'damaged' },
+        { billItemId: 'bi-2', qty: 1, condition: 'good' },
+      ],
+    },
+  ];
+  assert.deepEqual(returnedQtyByBillItem(returns), { 'bi-1': 3, 'bi-2': 1 });
+  assert.deepEqual(returnedQtyByBillItem([]), {});
+  assert.equal(totalRefunds(returns), 1000);
+  assert.equal(refundsOnDay(returns, new Date('2026-12-25T12:00:00')), 773.58);
+});
+
+check('salesByDay subtracts refunds on the day they were given', () => {
+  const dayBills = [{ date: '2026-12-25T09:00:00', total: 5000 }];
+  const returns = [{ date: '2026-12-25T15:00:00', refund: 773.58 }];
+  const days = salesByDay(dayBills, 1, new Date('2026-12-25T18:00:00'), returns);
+  assert.equal(days[0].total, 4226.42);
+  assert.equal(days[0].refunds, 773.58);
+  // Without returns the old behaviour is unchanged.
+  assert.equal(salesByDay(dayBills, 1, new Date('2026-12-25T18:00:00'))[0].total, 5000);
 });
 
 console.log(`\nAll ${passed} tests passed.`);

@@ -24,6 +24,12 @@ import {
   templateRows,
   normalizeWhatsAppNumber,
   whatsappBillUrl,
+  returnedQtyByBillItem,
+  maxReturnQty,
+  calcRefund,
+  validateReturn,
+  totalRefunds,
+  refundsOnDay,
 } from './logic.js';
 import {
   isConfigured,
@@ -40,6 +46,7 @@ import {
   importItems,
   createBill,
   deleteAllBills,
+  createReturn,
 } from './db.js';
 
 const LOGO = `${import.meta.env.BASE_URL}logo.jpg`;
@@ -239,8 +246,11 @@ export default function App() {
 
   const items = data?.items ?? [];
   const bills = data?.bills ?? [];
+  const returns = data?.returns ?? [];
   const todayBills = bills.filter((b) => isSameDay(b.date));
-  const todaySales = round2(todayBills.reduce((s, b) => s + b.total, 0));
+  const todayRefunds = refundsOnDay(returns);
+  // Today's sales net of refunds given today.
+  const todaySales = round2(todayBills.reduce((s, b) => s + b.total, 0) - todayRefunds);
   const low = lowStockItems(items);
   const nextBillNo = bills.reduce((m, b) => Math.max(m, b.billNo), 0) + 1;
 
@@ -312,6 +322,7 @@ export default function App() {
             bills={bills}
             todayBills={todayBills}
             todaySales={todaySales}
+            todayRefunds={todayRefunds}
             low={low}
             go={setTab}
             viewBill={setViewBill}
@@ -349,8 +360,19 @@ export default function App() {
             }}
           />
         )}
-        {data !== null && tab === 'bills' && <Bills bills={bills} viewBill={setViewBill} />}
-        {data !== null && tab === 'reports' && <Reports items={items} bills={bills} />}
+        {data !== null && tab === 'bills' && (
+          <Bills
+            bills={bills}
+            returns={returns}
+            viewBill={setViewBill}
+            onReturn={async (bill, lines) => {
+              const ret = await mutate(() => createReturn(bill.id, lines));
+              setToast(`Return save aayiduchu · Refund ${formatINR(ret.refund)}`);
+              return ret;
+            }}
+          />
+        )}
+        {data !== null && tab === 'reports' && <Reports items={items} bills={bills} returns={returns} />}
         {data !== null && tab === 'settings' && (
           <Settings
             items={items}
@@ -376,7 +398,7 @@ export default function App() {
   );
 }
 
-function Dashboard({ items, bills, todayBills, todaySales, low, go, viewBill }) {
+function Dashboard({ items, bills, todayBills, todaySales, todayRefunds = 0, low, go, viewBill }) {
   return (
     <section>
       {items.length === 0 && (
@@ -394,7 +416,10 @@ function Dashboard({ items, bills, todayBills, todaySales, low, go, viewBill }) 
         <div className="card big">
           <span>Today's Sales · இன்றைய விற்பனை</span>
           <strong>{formatINR(todaySales)}</strong>
-          <small>{todayBills.length} bill{todayBills.length === 1 ? '' : 's'} today</small>
+          <small>
+            {todayBills.length} bill{todayBills.length === 1 ? '' : 's'} today
+            {todayRefunds > 0 ? ` · Returns −${formatINR(todayRefunds)}` : ''}
+          </small>
         </div>
         <div className="card">
           <span>Stock Items</span>
@@ -1008,8 +1033,14 @@ function Stock({ items, toast, onAdd, onUpdate, onDelete, onAdjust, onImport }) 
   );
 }
 
-function Bills({ bills, viewBill }) {
+function Bills({ bills, returns = [], viewBill, onReturn }) {
   const [search, setSearch] = useState('');
+  const [returnBill, setReturnBill] = useState(null);
+  const returnedByBill = useMemo(() => {
+    const map = {};
+    for (const r of returns) map[r.billId] = round2((map[r.billId] || 0) + r.refund);
+    return map;
+  }, [returns]);
   const filtered = bills.filter((b) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
@@ -1043,24 +1074,177 @@ function Bills({ bills, viewBill }) {
                 })}{' '}
                 · {b.lines.length} item{b.lines.length === 1 ? '' : 's'}
                 {b.phone ? ` · 📱 ${b.phone}` : ''}
+                {returnedByBill[b.id] > 0 ? ` · ↩ Returned ${formatINR(returnedByBill[b.id])}` : ''}
               </small>
             </button>
             <strong>{formatINR(b.total)}</strong>
+            <button
+              className="ghost small return-btn"
+              onClick={() => setReturnBill(b)}
+              aria-label={`Return items from bill #${b.billNo}`}
+            >
+              ↩ Return
+            </button>
             <WhatsAppBillButton bill={b} compact />
           </div>
         ))}
         {filtered.length === 0 && <p className="empty">No bills found.</p>}
       </div>
-      <p className="hint">Tap a bill to view/print. Customer number irundha 💬 WhatsApp button-la bill direct-a anupalam.</p>
+      <p className="hint">
+        Tap a bill to view/print. Customer return-na andha bill-la ↩ Return tap panni item + quantity
+        select pannunga. Customer number irundha 💬 WhatsApp button-la bill direct-a anupalam.
+      </p>
+      {returnBill && (
+        <ReturnPanel
+          bill={returnBill}
+          returns={returns}
+          close={() => setReturnBill(null)}
+          onReturn={onReturn}
+        />
+      )}
     </section>
   );
 }
 
-function Reports({ items, bills }) {
-  const days = salesByDay(bills, 7);
+// Customer return for one bill: pick item quantities + condition per item.
+// Good items go back to stock; damaged items are recorded only. Refund is
+// previewed here (discount/GST proportional) and recomputed in the database.
+function ReturnPanel({ bill, returns, close, onReturn }) {
+  const alreadyReturned = useMemo(() => returnedQtyByBillItem(returns), [returns]);
+  const [qty, setQty] = useState(() =>
+    Object.fromEntries(bill.lines.map((l) => [l.billItemId, '']))
+  );
+  const [condition, setCondition] = useState(() =>
+    Object.fromEntries(bill.lines.map((l) => [l.billItemId, 'good']))
+  );
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const selected = bill.lines
+    .map((l) => ({
+      billItemId: l.billItemId,
+      qty: Number(qty[l.billItemId]) || 0,
+      condition: condition[l.billItemId] || 'good',
+    }))
+    .filter((l) => l.qty > 0);
+  const refund = calcRefund(bill, selected);
+  const allReturned = bill.lines.every(
+    (l) => maxReturnQty(l, alreadyReturned[l.billItemId] || 0) <= 0
+  );
+
+  const save = async () => {
+    const errors = validateReturn(bill, selected, alreadyReturned);
+    if (errors.length) {
+      setError(errors[0]);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await onReturn(bill, selected);
+      close();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={close}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <h2>↩ Return — Bill #{bill.billNo}</h2>
+        <p className="hint">
+          {bill.customer || 'Walk-in customer'} ·{' '}
+          {new Date(bill.date).toLocaleString('en-IN', {
+            day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit',
+          })}{' '}
+          · Bill total {formatINR(bill.total)}
+        </p>
+        {allReturned ? (
+          <p className="empty">Indha bill-la ellame already return aayiduchu.</p>
+        ) : (
+          <div className="list">
+            {bill.lines.map((l) => {
+              const already = alreadyReturned[l.billItemId] || 0;
+              const max = maxReturnQty(l, already);
+              return (
+                <div key={l.billItemId} className="return-row">
+                  <div className="grow">
+                    <strong>{l.name}</strong>
+                    <small>
+                      Sold {l.qty} {l.unit} × {formatINR(l.rate)}
+                      {already > 0 ? ` · Already returned ${already}` : ''}
+                      {max <= 0 ? ' · Full return aayiduchu' : ` · Max return ${max}`}
+                    </small>
+                  </div>
+                  <label className="return-qty">
+                    Return qty
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      max={max}
+                      step="any"
+                      value={qty[l.billItemId] ?? ''}
+                      disabled={max <= 0 || busy}
+                      placeholder="0"
+                      onChange={(e) =>
+                        setQty((prev) => ({ ...prev, [l.billItemId]: e.target.value }))
+                      }
+                    />
+                  </label>
+                  <label className="return-cond">
+                    Condition
+                    <select
+                      value={condition[l.billItemId] || 'good'}
+                      disabled={max <= 0 || busy}
+                      onChange={(e) =>
+                        setCondition((prev) => ({ ...prev, [l.billItemId]: e.target.value }))
+                      }
+                    >
+                      <option value="good">Good (stock add)</option>
+                      <option value="damaged">Damaged (stock add pannaadha)</option>
+                    </select>
+                  </label>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        <div className="totals">
+          <div className="grand">
+            <span>
+              Refund
+              {bill.discount > 0 || bill.gstAmount > 0 ? ' (discount/GST adjust panni)' : ''}
+            </span>
+            <span>{formatINR(refund)}</span>
+          </div>
+        </div>
+        {error && <p className="error">{error}</p>}
+        <div className="btn-row">
+          <button className="primary" onClick={save} disabled={busy || allReturned || selected.length === 0}>
+            {busy ? 'Saving…' : 'Return save pannu'}
+          </button>
+          <button className="ghost" onClick={close} disabled={busy}>
+            Cancel
+          </button>
+        </div>
+        <p className="hint">
+          Good item stock-la thirumba add aagum. Damaged item record mattum save aagum, stock add aagaadhu.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function Reports({ items, bills, returns = [] }) {
+  const days = salesByDay(bills, 7, new Date(), returns);
   const maxDay = Math.max(...days.map((d) => d.total), 1);
   const top = topSellingItems(bills, 5);
-  const totalSales = round2(bills.reduce((s, b) => s + b.total, 0));
+  const refundsTotal = totalRefunds(returns);
+  // Net sales: bill totals minus refunds given.
+  const totalSales = round2(bills.reduce((s, b) => s + b.total, 0) - refundsTotal);
   const totalProfit = round2(bills.reduce((s, b) => s + (b.profit || 0), 0));
   return (
     <section>
@@ -1072,9 +1256,12 @@ function Reports({ items, bills }) {
           <small>{items.length} items in stock list</small>
         </div>
         <div className="card">
-          <span>Total Sales (all bills)</span>
+          <span>Total Sales (all bills{refundsTotal > 0 ? ', returns minus' : ''})</span>
           <strong>{formatINR(totalSales)}</strong>
-          <small>{bills.length} bills</small>
+          <small>
+            {bills.length} bills
+            {refundsTotal > 0 ? ` · Returns −${formatINR(refundsTotal)}` : ''}
+          </small>
         </div>
         <div className="card">
           <span>Profit Estimate</span>

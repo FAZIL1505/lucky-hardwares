@@ -43,6 +43,7 @@ export function mapBill(row) {
     customer: row.customer_name || '',
     phone: row.customer_phone || '',
     lines: rawLines.map((l) => ({
+      billItemId: l.id ?? l.bill_item_id ?? null,
       itemId: l.item_id,
       name: l.item_name ?? l.name,
       unit: l.unit || 'piece',
@@ -57,6 +58,24 @@ export function mapBill(row) {
     gstAmount: num(row.gst_amount),
     total: num(row.total),
     profit: num(row.profit),
+  };
+}
+
+export function mapReturn(row) {
+  const rawLines = row.bill_return_items || row.lines || [];
+  return {
+    id: row.id,
+    billId: row.bill_id,
+    refund: num(row.refund_amount),
+    date: row.created_at,
+    lines: rawLines.map((l) => ({
+      billItemId: l.bill_item_id,
+      itemId: l.item_id ?? null,
+      name: l.item_name ?? l.name,
+      qty: num(l.quantity ?? l.qty),
+      price: num(l.price),
+      condition: l.condition || 'good',
+    })),
   };
 }
 
@@ -125,12 +144,37 @@ async function fetchAllRows(table, select, orderColumn, ascending) {
   return rows;
 }
 
+// Returns live in tables added by supabase/add-returns.sql. Until the owner
+// runs that one-time migration, this fetch fails — the rest of the app must
+// still load, with returned quantities shown as 0. So returns are fetched
+// separately and any failure here is tolerated (returnsReady: false);
+// saving a return before the migration shows a clear setup error instead.
+async function fetchReturns() {
+  try {
+    const rows = await fetchAllRows(
+      'bill_returns',
+      '*, bill_return_items(*)',
+      'created_at',
+      false
+    );
+    return { returns: rows.map(mapReturn), returnsReady: true };
+  } catch {
+    return { returns: [], returnsReady: false };
+  }
+}
+
 export async function fetchShopData() {
-  const [itemRows, billRows] = await Promise.all([
+  const [itemRows, billRows, returnsData] = await Promise.all([
     fetchAllRows('items', '*', 'name', true),
     fetchAllRows('bills', '*, bill_items(*)', 'created_at', false),
+    fetchReturns(),
   ]);
-  return { items: itemRows.map(mapItem), bills: billRows.map(mapBill) };
+  return {
+    items: itemRows.map(mapItem),
+    bills: billRows.map(mapBill),
+    returns: returnsData.returns,
+    returnsReady: returnsData.returnsReady,
+  };
 }
 
 // ------------------------------------------------------------------ items
@@ -200,4 +244,36 @@ export async function deleteAllBills() {
   // counting up (the counter is not reset), so numbers are never reused.
   const { error } = await supabase.from('bills').delete().gte('bill_no', 0);
   if (error) fail(error, 'Could not delete bills');
+}
+
+// ---------------------------------------------------------------- returns
+// The database validates quantities (sold - already returned), computes
+// the refund from bill line prices with discount/GST applied
+// proportionally, records the return, and adds good-condition items back
+// to stock atomically (see create_return in supabase/add-returns.sql).
+// lines: [{ billItemId, qty, condition: 'good' | 'damaged' }]
+export async function createReturn(billId, lines) {
+  const { data, error } = await supabase.rpc('create_return', {
+    p_bill_id: billId,
+    p_lines: lines.map((l) => ({
+      bill_item_id: l.billItemId,
+      qty: num(l.qty),
+      condition: l.condition || 'good',
+    })),
+  });
+  if (error) {
+    const msg = error.message || '';
+    if (
+      error.code === 'PGRST202' ||
+      error.code === 'PGRST205' ||
+      error.code === '42P01' ||
+      /create_return|bill_returns|bill_return_items|schema cache|does not exist/i.test(msg)
+    ) {
+      throw new Error(
+        'Return setup innum mudiyala baaji: Supabase SQL Editor-la add-returns.sql file run pannunga, apram return save aagum.'
+      );
+    }
+    fail(error, 'Could not save return — stock was not changed');
+  }
+  return mapReturn(data);
 }
