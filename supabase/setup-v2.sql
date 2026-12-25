@@ -367,3 +367,10 @@ revoke all on function public.create_bill(text, text, numeric, numeric, jsonb) f
 grant execute on function public.adjust_stock(uuid, numeric) to authenticated;
 grant execute on function public.import_items(jsonb) to authenticated;
 grant execute on function public.create_bill(text, text, numeric, numeric, jsonb) to authenticated;
+
+-- Table privileges for logged-in users (Row Level Security above still
+-- restricts every user to their own rows).
+grant select, insert, update, delete
+  on public.items, public.bills, public.bill_items, public.bill_counters
+  to authenticated;
+notify pgrst, 'reload schema';
