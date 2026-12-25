@@ -437,3 +437,59 @@ export function templateRows() {
     },
   ];
 }
+
+// ---------- WhatsApp bill sending (wa.me click-to-chat) ----------
+
+// Normalise a customer phone number for wa.me (digits only, with country
+// code). Indian numbers: 10 digits -> prefix 91; leading 0 or +91 stripped.
+// Returns '' when the number cannot be a valid WhatsApp number.
+export function normalizeWhatsAppNumber(phone) {
+  let digits = String(phone ?? '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) digits = digits.slice(2); // international prefix
+  if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  if (digits.length === 10) digits = '91' + digits;
+  // wa.me needs full international format: 11-15 digits, no leading zero.
+  if (digits.length < 11 || digits.length > 15 || digits.startsWith('0')) return '';
+  return digits;
+}
+
+export function isValidWhatsAppNumber(phone) {
+  return normalizeWhatsAppNumber(phone) !== '';
+}
+
+// Nicely formatted bill text for WhatsApp. WhatsApp markup: *bold*.
+export function billWhatsAppMessage(bill) {
+  const date = new Date(bill.date).toLocaleString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  const lines = [
+    '*Lucky Hardwares*',
+    'Perunali',
+    '',
+    `Bill #${bill.billNo} · ${date}`,
+  ];
+  if (bill.customer) lines.push(`Customer: ${bill.customer}`);
+  lines.push('', '*Items*');
+  for (const l of bill.lines) {
+    const amount = l.amount ?? round2(l.qty * l.rate);
+    lines.push(`${l.name} x ${l.qty} ${l.unit || ''} = ${formatINR(amount)}`.replace(/\s+/g, ' '));
+  }
+  lines.push('', `Subtotal: ${formatINR(bill.subtotal)}`);
+  if (bill.discount > 0) lines.push(`Discount: − ${formatINR(bill.discount)}`);
+  if (bill.gstAmount > 0) lines.push(`GST (${bill.gstPct}%): + ${formatINR(bill.gstAmount)}`);
+  lines.push(`*Total: ${formatINR(bill.total)}*`, '', 'Thank you! நன்றி 🙏');
+  return lines.join('\n');
+}
+
+// Full wa.me link with the bill prefilled, or '' if the number is invalid.
+// Opens WhatsApp with the message ready; the user taps Send there.
+export function whatsappBillUrl(bill, phone = bill?.phone) {
+  const number = normalizeWhatsAppNumber(phone);
+  if (!number) return '';
+  return `https://wa.me/${number}?text=${encodeURIComponent(billWhatsAppMessage(bill))}`;
+}

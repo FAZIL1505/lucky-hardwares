@@ -181,3 +181,22 @@ input, select {
   .header-actions { order: 4; margin-left: auto; }
 }
 @media print { .auth-wrap { background: #fff; } }
+
+/* WhatsApp bill sending */
+.whatsapp-btn {
+  background: #1faa55; color: #fff; border: none; border-radius: 12px;
+  padding: 12px 18px; font-size: 16px; font-weight: 700; cursor: pointer; min-height: 48px;
+}
+.whatsapp-btn.small { padding: 8px 12px; font-size: 17px; min-height: 44px; min-width: 48px; }
+.whatsapp-btn.wide { width: 100%; margin-top: 10px; }
+.whatsapp-panel {
+  background: #e9f9ef; border: 1px solid #b7e4c7; border-radius: 14px;
+  padding: 14px; margin-top: 14px;
+}
+.whatsapp-panel .hint { margin: 8px 0 0; }
+.row-main {
+  flex: 1; min-width: 0; background: none; border: none; padding: 0;
+  text-align: left; font-size: 16px; cursor: pointer; color: inherit;
+}
+.row-main small { display: block; color: #5b6b7a; margin-top: 2px; font-size: 13px; }
+@media print { .whatsapp-panel { display: none !important; } }

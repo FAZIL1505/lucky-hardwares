@@ -12,6 +12,9 @@ import {
   templateRows,
   stockExportRows,
   lowStockItems,
+  normalizeWhatsAppNumber,
+  billWhatsAppMessage,
+  whatsappBillUrl,
 } from '../src/logic.js';
 
 let passed = 0;
@@ -139,6 +142,50 @@ check('stock export rows round-trip through import', () => {
   assert.equal(imported.length, 5);
   assert.equal(imported[0].name, items[0].name);
   assert.equal(imported[0].sellPrice, items[0].sellPrice);
+});
+
+check('WhatsApp number normalisation (Indian formats)', () => {
+  assert.equal(normalizeWhatsAppNumber('9876543210'), '919876543210');
+  assert.equal(normalizeWhatsAppNumber('+91 98765 43210'), '919876543210');
+  assert.equal(normalizeWhatsAppNumber('09876543210'), '919876543210');
+  assert.equal(normalizeWhatsAppNumber('91-98765-43210'), '919876543210');
+  assert.equal(normalizeWhatsAppNumber('0091 9876543210'), '919876543210');
+  assert.equal(normalizeWhatsAppNumber('12345'), '');
+  assert.equal(normalizeWhatsAppNumber(''), '');
+  assert.equal(normalizeWhatsAppNumber(null), '');
+});
+
+check('WhatsApp bill message and wa.me link', () => {
+  const bill = {
+    billNo: 7,
+    date: '2026-12-25T13:00:00',
+    customer: 'Ravi',
+    phone: '98765 43210',
+    lines: [
+      { name: 'Ramco Cement 50kg', qty: 10, unit: 'bag', rate: 410, amount: 4100 },
+      { name: 'PVC Pipe 1 inch', qty: 5, unit: 'piece', rate: 240 },
+    ],
+    subtotal: 5300,
+    discount: 100,
+    gstPct: 18,
+    gstAmount: 936,
+    total: 6136,
+  };
+  const msg = billWhatsAppMessage(bill);
+  assert.match(msg, /\*Lucky Hardwares\*/);
+  assert.match(msg, /Perunali/);
+  assert.match(msg, /Bill #7/);
+  assert.match(msg, /Customer: Ravi/);
+  assert.match(msg, /Ramco Cement 50kg x 10 bag = ₹4,100/);
+  assert.match(msg, /PVC Pipe 1 inch x 5 piece = ₹1,200/);
+  assert.match(msg, /Discount: − ₹100/);
+  assert.match(msg, /GST \(18%\): \+ ₹936/);
+  assert.match(msg, /\*Total: ₹6,136\*/);
+  const url = whatsappBillUrl(bill);
+  assert.ok(url.startsWith('https://wa.me/919876543210?text='));
+  assert.equal(decodeURIComponent(url.split('?text=')[1]), msg);
+  assert.equal(whatsappBillUrl(bill, '123'), '');
+  assert.ok(whatsappBillUrl({ ...bill, phone: '' }, '09876543210').startsWith('https://wa.me/919876543210'));
 });
 
 console.log(`\nAll ${passed} tests passed.`);

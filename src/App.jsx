@@ -22,6 +22,8 @@ import {
   stockExportRows,
   billsExportRows,
   templateRows,
+  normalizeWhatsAppNumber,
+  whatsappBillUrl,
 } from './logic.js';
 import {
   isConfigured,
@@ -545,11 +547,11 @@ function Billing({ items, onSave, nextBillNo }) {
           <input value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="Customer name" />
         </label>
         <label>
-          Phone (optional)
+          Customer WhatsApp number (optional)
           <input
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
-            placeholder="Phone number"
+            placeholder="10-digit WhatsApp number"
             inputMode="tel"
           />
         </label>
@@ -641,7 +643,7 @@ function Billing({ items, onSave, nextBillNo }) {
       <button className="primary wide big-btn" onClick={save} disabled={lines.length === 0 || saving}>
         {saving ? 'Saving bill…' : `✅ Save Bill · ${formatINR(totals.total)}`}
       </button>
-      <p className="hint">Saving the bill reduces stock automatically on every device.</p>
+      <p className="hint">Saving the bill reduces stock automatically on every device. Customer number irundha, bill save aanadhum WhatsApp-la anupalam.</p>
     </section>
   );
 }
@@ -1027,8 +1029,8 @@ function Bills({ bills, viewBill }) {
       </label>
       <div className="list">
         {filtered.map((b) => (
-          <button key={b.id} className="row clickable" onClick={() => viewBill(b)}>
-            <div>
+          <div key={b.id} className="row">
+            <button className="row-main" onClick={() => viewBill(b)}>
               <strong>Bill #{b.billNo}</strong>
               <small>
                 {b.customer || 'Walk-in customer'} ·{' '}
@@ -1040,14 +1042,16 @@ function Bills({ bills, viewBill }) {
                   minute: '2-digit',
                 })}{' '}
                 · {b.lines.length} item{b.lines.length === 1 ? '' : 's'}
+                {b.phone ? ` · 📱 ${b.phone}` : ''}
               </small>
-            </div>
+            </button>
             <strong>{formatINR(b.total)}</strong>
-          </button>
+            <WhatsAppBillButton bill={b} compact />
+          </div>
         ))}
         {filtered.length === 0 && <p className="empty">No bills found.</p>}
       </div>
-      <p className="hint">Tap a bill to view, print, or share the invoice.</p>
+      <p className="hint">Tap a bill to view/print. Customer number irundha 💬 WhatsApp button-la bill direct-a anupalam.</p>
     </section>
   );
 }
@@ -1234,6 +1238,65 @@ function Settings({ items, bills, email, loadSample, clearBills, logout }) {
   );
 }
 
+
+// Opens WhatsApp (wa.me) with the bill prefilled to the customer's number.
+// The user taps Send inside WhatsApp — wa.me cannot auto-send or attach a PDF.
+function openWhatsAppBill(bill, phone) {
+  const url = whatsappBillUrl(bill, phone);
+  if (!url) return false;
+  window.open(url, '_blank', 'noopener,noreferrer');
+  return true;
+}
+
+function WhatsAppBillButton({ bill, compact = false }) {
+  if (!normalizeWhatsAppNumber(bill.phone)) return null;
+  return (
+    <button
+      className={compact ? 'whatsapp-btn small' : 'whatsapp-btn'}
+      onClick={(e) => {
+        e.stopPropagation();
+        openWhatsAppBill(bill, bill.phone);
+      }}
+      aria-label={`WhatsApp bill #${bill.billNo} to ${bill.phone}`}
+    >
+      💬{compact ? '' : ' WhatsApp bill'}
+    </button>
+  );
+}
+
+function WhatsAppBillPanel({ bill }) {
+  const [phone, setPhone] = useState(bill.phone || '');
+  const [error, setError] = useState('');
+  const send = () => {
+    if (!openWhatsAppBill(bill, phone)) {
+      setError('Correct customer WhatsApp number podunga (10 digits).');
+      return;
+    }
+    setError('');
+  };
+  return (
+    <div className="whatsapp-panel no-print">
+      <label>
+        Customer WhatsApp number
+        <input
+          value={phone}
+          onChange={(e) => setPhone(e.target.value)}
+          placeholder="10-digit WhatsApp number"
+          inputMode="tel"
+          autoComplete="tel"
+        />
+      </label>
+      <button className="whatsapp-btn wide" onClick={send}>
+        💬 WhatsApp-la bill anupu
+      </button>
+      {error && <p className="error">{error}</p>}
+      <p className="hint">
+        WhatsApp open aagum, bill message ready-a irukum — anga Send tap panna customer-ku pogum.
+      </p>
+    </div>
+  );
+}
+
 function Invoice({ bill, close }) {
   return (
     <div className="modal-backdrop" onClick={close}>
@@ -1294,6 +1357,7 @@ function Invoice({ bill, close }) {
           </div>
           <p className="thanks">Thank you! நன்றி 🙏</p>
         </div>
+        <WhatsAppBillPanel bill={bill} />
         <div className="btn-row no-print">
           <button className="primary" onClick={() => window.print()}>
             🖨 Print
