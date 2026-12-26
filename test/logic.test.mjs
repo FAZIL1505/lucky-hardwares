@@ -12,6 +12,8 @@ import {
   templateRows,
   stockExportRows,
   lowStockItems,
+  filterStockItems,
+  LOW_STOCK_CATEGORY,
   normalizeWhatsAppNumber,
   billWhatsAppMessage,
   whatsappBillUrl,
@@ -368,6 +370,21 @@ check('dailyReport: empty day is all zeros', () => {
   assert.equal(r.profit, 0);
   assert.equal(r.profitMarginPct, 0);
   assert.deepEqual(r.itemWise, []);
+});
+
+check('filterStockItems: Low Stock category, sorted urgent first, search works inside', () => {
+  const items = [
+    { id: 'a', name: 'Ramco Cement', category: 'Ramco Cement', qty: 3, lowStockAt: 5 },
+    { id: 'b', name: 'PVC Pipe', category: 'Pipes', qty: 50, lowStockAt: 5 },
+    { id: 'c', name: 'Steel Rod', category: 'JR TMT Steel', qty: 0, lowStockAt: 5 },
+    { id: 'd', name: 'Cement Sheet', category: 'Ramco Cement', qty: 5, lowStockAt: 5 },
+  ];
+  const low = filterStockItems(items, { category: LOW_STOCK_CATEGORY });
+  assert.deepEqual(low.map((i) => i.id), ['c', 'a', 'd']); // qty asc, qty==alert counts
+  const searched = filterStockItems(items, { category: LOW_STOCK_CATEGORY, search: 'cement' });
+  assert.deepEqual(searched.map((i) => i.id), ['a', 'd']);
+  assert.equal(filterStockItems(items, { category: 'All' }).length, 4);
+  assert.deepEqual(filterStockItems(items, { category: 'Pipes' }).map((i) => i.id), ['b']);
 });
 
 console.log(`\nAll ${passed} tests passed.`);

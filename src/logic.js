@@ -165,6 +165,20 @@ export function lowStockItems(items) {
   return items.filter(isLowStock).sort((a, b) => a.qty - b.qty);
 }
 
+export const LOW_STOCK_CATEGORY = '__low__';
+
+// Stock tab filter: search text + category. The special Low Stock
+// category shows only qty <= alert level, most urgent (lowest qty) first.
+export function filterStockItems(items, { search = '', category = 'All' } = {}) {
+  const q = String(search).trim().toLowerCase();
+  const base = category === LOW_STOCK_CATEGORY ? lowStockItems(items) : items;
+  return base.filter((i) => {
+    const matchQ = !q || i.name.toLowerCase().includes(q) || i.category.toLowerCase().includes(q);
+    const matchC = category === 'All' || category === LOW_STOCK_CATEGORY || i.category === category;
+    return matchQ && matchC;
+  });
+}
+
 export function stockValue(items) {
   return round2(items.reduce((s, i) => s + i.qty * i.sellPrice, 0));
 }

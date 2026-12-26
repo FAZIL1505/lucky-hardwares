@@ -232,3 +232,17 @@ input, select {
 .bill-return-items { margin: 4px 0 2px; padding-left: 18px; color: #3c4c5c; }
 .bill-return-items li { margin: 2px 0; }
 @media print { .bill-returns { display: none !important; } }
+
+/* Low Stock category chips (Stock tab) */
+.chip-row { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0 4px; }
+.chip {
+  border: 2px solid #c9d4e0; background: #fff; color: #1c2b3a;
+  border-radius: 999px; padding: 10px 18px; font-size: 15px; font-weight: 600;
+  cursor: pointer; min-height: 44px;
+}
+.chip.active { background: #123a6d; border-color: #123a6d; color: #fff; }
+.chip-low { border-color: #e8a13a; background: #fff7e8; color: #7a4a00; }
+.chip-low.active { background: #b3261e; border-color: #b3261e; color: #fff; }
+.warn-row { border-left-color: #e8a13a; }
+.out-row { border-left: 5px solid #d93025; background: #fdf0ef; }
+.amber-text { color: #9a6200; font-weight: 600; }

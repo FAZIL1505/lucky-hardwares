@@ -9,6 +9,8 @@ import {
   validateCart,
   isLowStock,
   lowStockItems,
+  filterStockItems,
+  LOW_STOCK_CATEGORY,
   stockValue,
   isSameDay,
   salesByDay,
@@ -861,12 +863,8 @@ function Stock({ items, toast, onAdd, onUpdate, onDelete, onAdjust, onImport }) 
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState('');
 
-  const filtered = items.filter((i) => {
-    const q = search.trim().toLowerCase();
-    const matchQ = !q || i.name.toLowerCase().includes(q) || i.category.toLowerCase().includes(q);
-    const matchC = category === 'All' || i.category === category;
-    return matchQ && matchC;
-  });
+  const lowCount = lowStockItems(items).length;
+  const filtered = filterStockItems(items, { search, category });
 
   const run = async (action) => {
     setBusy(true);
@@ -922,6 +920,23 @@ function Stock({ items, toast, onAdd, onUpdate, onDelete, onAdjust, onImport }) 
       <ExcelImport items={items} onImport={onImport} toast={toast} />
       {formError && <p className="error">{formError}</p>}
 
+      <div className="chip-row">
+        <button
+          type="button"
+          className={category === LOW_STOCK_CATEGORY ? 'chip chip-low active' : 'chip chip-low'}
+          onClick={() => setCategory(category === LOW_STOCK_CATEGORY ? 'All' : LOW_STOCK_CATEGORY)}
+        >
+          ⚠️ Low Stock ({lowCount})
+        </button>
+        <button
+          type="button"
+          className={category === 'All' ? 'chip active' : 'chip'}
+          onClick={() => setCategory('All')}
+        >
+          All Items ({items.length})
+        </button>
+      </div>
+
       <div className="form-grid">
         <label>
           Search
@@ -930,7 +945,8 @@ function Stock({ items, toast, onAdd, onUpdate, onDelete, onAdjust, onImport }) 
         <label>
           Category
           <select value={category} onChange={(e) => setCategory(e.target.value)}>
-            <option>All</option>
+            <option value="All">All</option>
+            <option value={LOW_STOCK_CATEGORY}>⚠️ Low Stock ({lowCount})</option>
             {CATEGORIES.map((c) => (
               <option key={c}>{c}</option>
             ))}
@@ -992,15 +1008,19 @@ function Stock({ items, toast, onAdd, onUpdate, onDelete, onAdjust, onImport }) 
 
       <div className="list">
         {filtered.map((i) => (
-          <div key={i.id} className={isLowStock(i) ? 'row stock-row warn-row' : 'row stock-row'}>
+          <div key={i.id} className={i.qty <= 0 ? 'row stock-row out-row' : isLowStock(i) ? 'row stock-row warn-row' : 'row stock-row'}>
             <div className="grow">
               <strong>{i.name}</strong>
               <small>
                 {i.category} · Sell {formatINR(i.sellPrice)}/{i.unit} · Buy {formatINR(i.buyPrice)}
               </small>
               <small>
-                Stock: <strong>{i.qty} {i.unit}</strong>
-                {isLowStock(i) && <span className="red-text"> · ⚠️ Low stock</span>}
+                Stock: <strong>{i.qty} {i.unit}</strong> (alert: {i.lowStockAt})
+                {i.qty <= 0 ? (
+                  <span className="red-text"> · 🔴 Out of stock</span>
+                ) : isLowStock(i) ? (
+                  <span className="amber-text"> · ⚠️ Low stock</span>
+                ) : null}
               </small>
               <div className="adjust-row">
                 <input
@@ -1034,7 +1054,9 @@ function Stock({ items, toast, onAdd, onUpdate, onDelete, onAdjust, onImport }) 
           <p className="empty">
             {items.length === 0
               ? 'No stock yet. Upload your Excel sheet above, or tap + Add Item.'
-              : 'No items match your search.'}
+              : category === LOW_STOCK_CATEGORY && !search.trim()
+                ? 'Low stock items illa 🎉 Ellame nalla stock-la iruku.'
+                : 'No items match your search.'}
           </p>
         )}
       </div>
