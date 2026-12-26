@@ -753,3 +753,12 @@ export function dailyReport(bills = [], returns = [], itemsById = {}, dateIST = 
       'Profit estimate: net sales (discount/GST adjust panni) minus buying-price cost. GST/expense separate-a account-la paakanum.',
   };
 }
+
+// ---------------------------------------------------------- clear all data
+// Typing this exact word is the second confirmation before the app calls
+// clear_stock() / clear_bills() (each deletes only its own data).
+export const CLEAR_CONFIRM_WORD = 'CLEAR';
+
+export function isClearConfirmed(text) {
+  return String(text ?? '').trim().toUpperCase() === CLEAR_CONFIRM_WORD;
+}

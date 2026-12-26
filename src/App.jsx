@@ -35,6 +35,8 @@ import {
   nextBillNoForToday,
   istDateString,
   dailyReport,
+  CLEAR_CONFIRM_WORD,
+  isClearConfirmed,
 } from './logic.js';
 import {
   isConfigured,
@@ -50,9 +52,10 @@ import {
   adjustStock,
   importItems,
   createBill,
-  deleteAllBills,
   createReturn,
   deleteBill,
+  clearStock,
+  clearBills,
 } from './db.js';
 
 const LOGO = `${import.meta.env.BASE_URL}logo.jpg`;
@@ -395,8 +398,11 @@ export default function App() {
               setToast(`Sample items loaded (added ${result.added}, updated ${result.updated}) — sample prices, not real prices`);
               setTab('stock');
             }}
-            clearBills={async () => {
-              await mutate(() => deleteAllBills(), 'All bills deleted (stock unchanged)');
+            clearStockAction={async () => {
+              await mutate(() => clearStock(), 'Stock clear aayiduchu · bills apdiye iruku');
+            }}
+            clearBillsAction={async () => {
+              await mutate(() => clearBills(), 'Bills clear aayiduchu · stock apdiye iruku');
             }}
             logout={() => signOut().catch((e) => setToast(e.message))}
           />
@@ -1492,17 +1498,23 @@ function Reports({ items, bills, returns = [] }) {
   );
 }
 
-function Settings({ items, bills, email, loadSample, clearBills, logout }) {
+function Settings({ items, bills, email, loadSample, clearStockAction, clearBillsAction, logout }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  // Which clear is awaiting the typed-CLEAR second confirmation:
+  // null | 'stock' | 'bills'
+  const [confirmKind, setConfirmKind] = useState(null);
+  const [typed, setTyped] = useState('');
 
   const run = async (key, action) => {
     setBusy(key);
     setError('');
     try {
       await action();
+      return true;
     } catch (err) {
       setError(err.message);
+      return false;
     } finally {
       setBusy('');
     }
@@ -1566,23 +1578,85 @@ function Settings({ items, bills, email, loadSample, clearBills, logout }) {
           {busy === 'sample' ? 'Loading…' : 'Load Sample Items (testing only)'}
         </button>
       </div>
-      <div className="panel">
-        <h3>Danger Zone</h3>
+      <div className="panel danger-panel">
+        <h3>⚠️ Danger Zone — Clear</h3>
         <p className="hint">
-          Deleting bills does not change stock quantities, and bill numbers
-          keep counting up so a number is never reused.
+          Rendu separate option. <strong>Clear stock</strong> = items mattum
+          delete aagum, bills/returns history apdiye irukum.{' '}
+          <strong>Clear bills</strong> = bills, returns, bill numbers ellame
+          delete aagum, stock items-um quantity-um apdiye irukum.
+          Rendume thirumba varaadhu — first Excel export backup eduthuko.
         </p>
-        <button
-          className="ghost danger"
-          disabled={busy === 'bills'}
-          onClick={() => {
-            if (window.confirm('Delete ALL bills? Stock quantities will stay as they are. This cannot be undone.')) {
-              run('bills', clearBills);
-            }
-          }}
-        >
-          {busy === 'bills' ? 'Deleting…' : '🗑 Delete All Bills'}
-        </button>
+        <div className="btn-row">
+          <button
+            className="ghost danger"
+            disabled={busy !== ''}
+            onClick={() => {
+              if (window.confirm(`Clear full STOCK? ${items.length} items ellame delete aagum. Bills-um returns-um apdiye irukum. Idhu thirumba varaadhu.`)) {
+                setTyped('');
+                setConfirmKind('stock');
+              }
+            }}
+          >
+            🗑 Clear stock ({items.length} items)
+          </button>
+          <button
+            className="ghost danger"
+            disabled={busy !== ''}
+            onClick={() => {
+              if (window.confirm(`Clear full BILLS? ${bills.length} bills, returns, bill numbers ellame delete aagum. Stock apdiye irukum. Idhu thirumba varaadhu.`)) {
+                setTyped('');
+                setConfirmKind('bills');
+              }
+            }}
+          >
+            🗑 Clear bills ({bills.length} bills)
+          </button>
+        </div>
+        {confirmKind && (
+          <div className="clear-confirm">
+            <p className="error">
+              {confirmKind === 'stock'
+                ? '⚠️ Stock items ellame delete aagum. Bills history irukum.'
+                : '⚠️ Bills, returns, bill numbers ellame delete aagum. Stock irukum.'}{' '}
+              Confirm panna keezha <strong>{CLEAR_CONFIRM_WORD}</strong> type pannu.
+            </p>
+            <label>
+              Type {CLEAR_CONFIRM_WORD}
+              <input
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
+                placeholder={CLEAR_CONFIRM_WORD}
+                autoCapitalize="characters"
+                autoComplete="off"
+              />
+            </label>
+            <div className="btn-row">
+              <button
+                className="danger-btn"
+                disabled={!isClearConfirmed(typed) || busy !== ''}
+                onClick={() => {
+                  const kind = confirmKind;
+                  run(kind, kind === 'stock' ? clearStockAction : clearBillsAction)
+                    .then((ok) => { if (ok) { setConfirmKind(null); setTyped(''); } });
+                }}
+              >
+                {busy === confirmKind
+                  ? 'Clear pannitu iruku…'
+                  : confirmKind === 'stock'
+                    ? '🗑 Aama, stock clear pannu'
+                    : '🗑 Aama, bills clear pannu'}
+              </button>
+              <button
+                className="ghost"
+                disabled={busy !== ''}
+                onClick={() => { setConfirmKind(null); setTyped(''); }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
       </div>
       <p className="hint">
         Stock and bills are saved in your private cloud database, not on this

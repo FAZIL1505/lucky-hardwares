@@ -246,3 +246,14 @@ input, select {
 .warn-row { border-left-color: #e8a13a; }
 .out-row { border-left: 5px solid #d93025; background: #fdf0ef; }
 .amber-text { color: #9a6200; font-weight: 600; }
+
+/* Danger zone: two separate clear options (Settings) */
+.danger-panel { border: 2px solid #e5b4b0; background: #fff7f6; }
+.danger-btn {
+  background: #b3261e; color: #fff; border: none; border-radius: 12px;
+  padding: 12px 18px; font-size: 16px; font-weight: 700; cursor: pointer; min-height: 48px;
+}
+.danger-btn:disabled { background: #d8a7a3; cursor: not-allowed; }
+.clear-confirm { margin-top: 14px; border-top: 1px dashed #e5b4b0; padding-top: 12px; }
+.clear-confirm input { text-transform: uppercase; letter-spacing: 2px; font-weight: 700; }
+@media print { .danger-panel { display: none !important; } }

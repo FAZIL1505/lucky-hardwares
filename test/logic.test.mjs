@@ -27,6 +27,8 @@ import {
   istDateString,
   nextBillNoForToday,
   dailyReport,
+  CLEAR_CONFIRM_WORD,
+  isClearConfirmed,
 } from '../src/logic.js';
 
 let passed = 0;
@@ -385,6 +387,18 @@ check('filterStockItems: Low Stock category, sorted urgent first, search works i
   assert.deepEqual(searched.map((i) => i.id), ['a', 'd']);
   assert.equal(filterStockItems(items, { category: 'All' }).length, 4);
   assert.deepEqual(filterStockItems(items, { category: 'Pipes' }).map((i) => i.id), ['b']);
+});
+
+check('isClearConfirmed: only exact CLEAR (any case, trimmed) enables clear', () => {
+  assert.equal(CLEAR_CONFIRM_WORD, 'CLEAR');
+  assert.equal(isClearConfirmed('CLEAR'), true);
+  assert.equal(isClearConfirmed(' clear '), true);
+  assert.equal(isClearConfirmed('Clear'), true);
+  assert.equal(isClearConfirmed(''), false);
+  assert.equal(isClearConfirmed('CLEA'), false);
+  assert.equal(isClearConfirmed('CLEAR ALL'), false);
+  assert.equal(isClearConfirmed(null), false);
+  assert.equal(isClearConfirmed(undefined), false);
 });
 
 console.log(`\nAll ${passed} tests passed.`);

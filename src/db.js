@@ -240,12 +240,6 @@ export async function createBill({ customer, phone, discount, gstPct, lines }) {
   return mapBill(data);
 }
 
-export async function deleteAllBills() {
-  // RLS limits this to the logged-in owner's bills. Bill numbers keep
-  // counting up (the counter is not reset), so numbers are never reused.
-  const { error } = await supabase.from('bills').delete().gte('bill_no', 0);
-  if (error) fail(error, 'Could not delete bills');
-}
 
 // ---------------------------------------------------------------- returns
 // The database validates quantities (sold - already returned), computes
@@ -297,4 +291,43 @@ export async function deleteBill(billId) {
     fail(error, 'Could not delete bill — stock was not changed');
   }
   return { id: data?.id, billNo: num(data?.bill_no), total: num(data?.total) };
+}
+
+// Two separate clear options (see supabase/add-clear-options.sql):
+//   clearStock() -> items only; bills/returns history stays readable
+//                   (bill line item names are snapshots, item_id nulled).
+//   clearBills() -> bills + lines + returns + bill counters only;
+//                   stock items and quantities stay as they are.
+// Both irreversible. Until the owner runs the one-time migration, these
+// show a clear setup error and delete nothing.
+async function clearRpc(fnName, fallback) {
+  const { data, error } = await supabase.rpc(fnName);
+  if (error) {
+    const msg = error.message || '';
+    if (
+      error.code === 'PGRST202' ||
+      new RegExp(`${fnName}|schema cache|does not exist`, 'i').test(msg)
+    ) {
+      throw new Error(
+        'Clear setup innum mudiyala baaji: Supabase SQL Editor-la add-clear-options.sql file run pannunga, apram clear work aagum. Ippo edhuvum delete aagala.'
+      );
+    }
+    fail(error, fallback);
+  }
+  return data || {};
+}
+
+export async function clearStock() {
+  const data = await clearRpc('clear_stock', 'Could not clear stock — edhuvum delete aagala');
+  return { items: num(data.items) };
+}
+
+export async function clearBills() {
+  const data = await clearRpc('clear_bills', 'Could not clear bills — edhuvum delete aagala');
+  return {
+    bills: num(data.bills),
+    billItems: num(data.bill_items),
+    returns: num(data.returns),
+    returnItems: num(data.return_items),
+  };
 }
