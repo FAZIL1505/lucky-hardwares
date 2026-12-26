@@ -762,8 +762,8 @@ function ExcelImport({ items, onImport, toast }) {
       <p className="hint">
         Upload your Excel stock sheet (.xlsx or .csv). Columns like Item, Category, Unit,
         Buying Price, Selling Price, Quantity, Low Stock are detected automatically — you can
-        correct the mapping below before importing. Items with the same name are updated,
-        new items are added.
+        correct the mapping below before importing. Same-name items: quantity-um price-um
+        file-la irukura maariye maarum (replace aagum, add aagathu). New items are added.
       </p>
       <label>
         Upload stock sheet
@@ -792,6 +792,7 @@ function ExcelImport({ items, onImport, toast }) {
           <p className="hint">
             {parsed.rows.length} rows found · will add <strong>{willAdd}</strong> new, update{' '}
             <strong>{willUpdate}</strong> existing, skip <strong>{preview.skipped}</strong>.
+            Update aagura items-oda quantity-um price-um file value-ku maarum (add aagathu).
             Check the column mapping, then tap Import.
           </p>
           <div className="form-grid">
@@ -832,12 +833,12 @@ function ExcelImport({ items, onImport, toast }) {
                   {preview.items.slice(0, 10).map((i, idx) => (
                     <tr key={idx}>
                       <td>{i.name}</td>
-                      <td>{i.category}</td>
-                      <td>{i.unit}</td>
-                      <td>{formatINR(i.buyPrice)}</td>
-                      <td>{formatINR(i.sellPrice)}</td>
-                      <td>{i.qty}</td>
-                      <td>{i.lowStockAt}</td>
+                      <td>{i.category ?? '—'}</td>
+                      <td>{i.unit ?? '—'}</td>
+                      <td>{i.buyPrice === null ? '—' : formatINR(i.buyPrice)}</td>
+                      <td>{i.sellPrice === null ? '—' : formatINR(i.sellPrice)}</td>
+                      <td>{i.qty ?? '—'}</td>
+                      <td>{i.lowStockAt ?? '—'}</td>
                     </tr>
                   ))}
                 </tbody>

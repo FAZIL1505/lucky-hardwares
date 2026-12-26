@@ -339,21 +339,27 @@ export function rowsToImport(rows, mapping) {
       errors.push(`Row ${idx + 2} (${name}): selling price is not a number — skipped.`);
       return;
     }
+    // A field whose column is not in the sheet (or whose cell is blank)
+    // stays null: on re-import the existing value is kept for that field,
+    // while fields present in the file REPLACE the old quantity/price
+    // exactly (quantity is set to the file value, never added).
     items.push({
       name,
-      category: String(get('category') ?? '').trim() || 'Building Items',
-      unit: String(get('unit') ?? '').trim().toLowerCase() || 'piece',
-      buyPrice: buyPrice ?? 0,
-      sellPrice: sellPrice ?? 0,
-      qty: qty ?? 0,
-      lowStockAt: lowStockAt ?? 5,
+      category: mapping.category ? String(get('category') ?? '').trim() || null : null,
+      unit: mapping.unit ? String(get('unit') ?? '').trim().toLowerCase() || null : null,
+      buyPrice: mapping.buyPrice ? buyPrice : null,
+      sellPrice: mapping.sellPrice ? sellPrice : null,
+      qty: mapping.qty ? qty : null,
+      lowStockAt: mapping.lowStockAt ? lowStockAt : null,
     });
   });
   return { items, skipped, errors };
 }
 
 // Merge imported items into existing stock. Match by name (case-insensitive):
-// existing items are updated, new items are added.
+// existing items are updated, new items are added. Quantity and prices are
+// REPLACED by the file values (never added); a null field (column not in
+// the file) keeps the existing value. New items get the usual defaults.
 // Returns { items, added, updated }.
 export function normalizeItemName(name) {
   return String(name ?? '').trim().toLowerCase();
@@ -376,11 +382,26 @@ export function mergeImport(existing, imported) {
     const key = imp.name.trim().toLowerCase();
     if (indexByName.has(key)) {
       const idx = indexByName.get(key);
-      result[idx] = { ...result[idx], ...imp, id: result[idx].id };
+      const merged = { ...result[idx] };
+      for (const [field, value] of Object.entries(imp)) {
+        if (value !== null && value !== undefined) merged[field] = value;
+      }
+      result[idx] = { ...merged, id: result[idx].id };
       updated++;
     } else {
       indexByName.set(key, result.length);
-      result.push({ ...imp, id: `item-import-${Date.now()}-${n}` });
+      result.push({
+        category: 'Building Items',
+        unit: 'piece',
+        buyPrice: 0,
+        sellPrice: 0,
+        qty: 0,
+        lowStockAt: 5,
+        ...Object.fromEntries(
+          Object.entries(imp).filter(([, v]) => v !== null && v !== undefined)
+        ),
+        id: `item-import-${Date.now()}-${n}`,
+      });
       added++;
     }
   });

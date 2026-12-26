@@ -133,7 +133,31 @@ check('CSV sheet parses through xlsx reader', () => {
   const { items: imported } = rowsToImport(rows, detectMapping(Object.keys(rows[0])));
   assert.equal(imported.length, 1);
   assert.equal(imported[0].qty, 10);
-  assert.equal(imported[0].buyPrice, 0); // missing column defaults
+  assert.equal(imported[0].buyPrice, null); // missing column = keep existing on re-import
+});
+
+check('re-import replaces quantity and price, never adds (qty 10 + file 4 = 4)', () => {
+  const existing = [
+    { id: 'a', name: 'Ramco Cement 50kg', category: 'Cement', unit: 'bag', buyPrice: 350, sellPrice: 410, qty: 10, lowStockAt: 5 },
+    { id: 'b', name: 'PVC Pipe', category: 'Pipes', unit: 'piece', buyPrice: 100, sellPrice: 150, qty: 7, lowStockAt: 5 },
+  ];
+  const imported = [
+    // Full row: quantity and prices change to exactly the file values.
+    { name: 'ramco cement 50kg', category: 'Cement', unit: 'bag', buyPrice: 360, sellPrice: 430, qty: 4, lowStockAt: 5 },
+    // Price-only row (no quantity column in file): qty stays, price changes.
+    { name: 'PVC Pipe', category: null, unit: null, buyPrice: null, sellPrice: 160, qty: null, lowStockAt: null },
+  ];
+  const { items: merged, added, updated } = mergeImport(existing, imported);
+  assert.equal(added, 0);
+  assert.equal(updated, 2);
+  const cementRow = merged.find((i) => i.id === 'a');
+  assert.equal(cementRow.qty, 4); // replaced, NOT 10 + 4 = 14
+  assert.equal(cementRow.buyPrice, 360);
+  assert.equal(cementRow.sellPrice, 430);
+  const pipe = merged.find((i) => i.id === 'b');
+  assert.equal(pipe.qty, 7); // quantity column absent: unchanged
+  assert.equal(pipe.sellPrice, 160);
+  assert.equal(pipe.category, 'Pipes');
 });
 
 check('mergeImport updates by name (case-insensitive) and adds new', () => {

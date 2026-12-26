@@ -81,14 +81,34 @@ export function mapReturn(row) {
 }
 
 function itemToRow(item) {
+  // Null means "not in the Excel file": import_items keeps the existing
+  // value for that field. Present values REPLACE quantity/price exactly
+  // (quantity is set to the file value, never added to old stock).
+  const orNull = (v) => (v === null || v === undefined ? null : num(v));
   return {
     name: item.name.trim(),
-    category: item.category || 'Building Items',
-    unit: item.unit || 'piece',
-    buy_price: num(item.buyPrice),
-    sell_price: num(item.sellPrice),
-    qty: num(item.qty),
-    low_stock_at: num(item.lowStockAt),
+    category: item.category || null,
+    unit: item.unit || null,
+    buy_price: orNull(item.buyPrice),
+    sell_price: orNull(item.sellPrice),
+    qty: orNull(item.qty),
+    low_stock_at: orNull(item.lowStockAt),
+  };
+}
+
+// Direct add/edit always writes complete values (defaults filled in);
+// only Excel import passes nulls for columns missing from the file.
+function withItemDefaults(item) {
+  return {
+    category: 'Building Items',
+    unit: 'piece',
+    buyPrice: 0,
+    sellPrice: 0,
+    qty: 0,
+    lowStockAt: 5,
+    ...Object.fromEntries(
+      Object.entries(item).filter(([, v]) => v !== null && v !== undefined && v !== '')
+    ),
   };
 }
 
@@ -180,7 +200,7 @@ export async function fetchShopData() {
 
 // ------------------------------------------------------------------ items
 export async function addItem(item) {
-  const { data, error } = await supabase.from('items').insert(itemToRow(item)).select().single();
+  const { data, error } = await supabase.from('items').insert(itemToRow(withItemDefaults(item))).select().single();
   if (error) {
     if (error.code === '23505') throw new Error(`"${item.name}" is already in stock. Edit that item instead.`);
     fail(error, 'Could not add item');
@@ -191,7 +211,7 @@ export async function addItem(item) {
 export async function updateItem(item) {
   const { data, error } = await supabase
     .from('items')
-    .update(itemToRow(item))
+    .update(itemToRow(withItemDefaults(item)))
     .eq('id', item.id)
     .select()
     .single();
